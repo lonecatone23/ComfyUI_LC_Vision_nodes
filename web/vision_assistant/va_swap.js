@@ -1,7 +1,7 @@
 // Swap for LC nodes: nodes from other packs that have an LC twin doing the same job. The checkup lists them first;
 // you tick the ones to swap. Values carry over by name (with the renames below), every wire is reconnected by socket
 // name, and the new node takes the old one's place. A node is only offered when every wired socket has a home on
-// the LC node. Idea from AusBoss's "Replace with AusBoss nodes" (ComfyUI-AusBoss, MIT); written from scratch.
+// the LC node.
 import { app } from "../../../scripts/app.js";
 import { WIDGET_ORDER } from "./va_swap_widgets.js";
 
