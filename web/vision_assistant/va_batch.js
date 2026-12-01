@@ -67,8 +67,12 @@ export function read(runs) {
       const px = w.value * h.value;
       if (!out.size || px > out.size.px) out.size = { node: n, w: w.value, h: h.value, px, name: w.name };
     } else if (longSide) {
-      const px = longSide.value * longSide.value * 0.75; // a 4:3-ish frame: close enough to warn
-      if (!out.size || px > out.size.px) out.size = { node: n, w: longSide.value, h: Math.round(longSide.value * 0.75), px, name: longSide.name };
+      // the node's own preset ("16:9", "2:3 portrait"...) when it has one; otherwise a 4:3-ish frame, close enough to warn
+      const ar = (n.widgets || []).find((x) => /aspect/i.test(x.name || "") && /(\d+(?:\.\d+)?)\s*[:x]\s*(\d+(?:\.\d+)?)/.test(String(x.value)));
+      const m = ar && String(ar.value).match(/(\d+(?:\.\d+)?)\s*[:x]\s*(\d+(?:\.\d+)?)/);
+      const r = m ? Math.min(+m[1], +m[2]) / Math.max(+m[1], +m[2]) : 0.75;
+      const px = longSide.value * longSide.value * r;
+      if (!out.size || px > out.size.px) out.size = { node: n, w: longSide.value, h: Math.round(longSide.value * r), px, name: longSide.name };
     }
     const up = widget(n, /^(scale_by|upscale_by|upscale|scale|factor|upscale_factor)$/i);
     if (up && /upscal|scale/i.test(n.type + " " + label(n)) && up.value > 1) {
@@ -146,12 +150,16 @@ export function guard(getChanges) {
       if (app.extensionManager?.setting?.get?.(SETTING) !== false) {
         const info = read(batchCount || queuedRuns());
         const list = findings(info, getChanges?.() || []).filter((f) => f.lvl >= 3);
+        // asked once and answered Run anyway: the same settings don't ask again (a new question only when something changes)
+        const key = findings(info, []).filter((f) => f.lvl >= 3).map((f) => f.text).join("|");
+        if (list.length && key === app._lcBatchOk) return orig.call(this, number, batchCount, ...rest);
         if (list.length && !(await ask(findings(info, getChanges?.() || []), info))) {
           try {
             app.extensionManager.toast.add({ severity: "info", summary: "Batch snapshot", detail: "Run cancelled. Nothing was queued.", life: 3500 });
           } catch (_) {}
           return false;
         }
+        if (list.length) app._lcBatchOk = key;
       }
     } catch (e) {
       console.warn("[Batch snapshot] check skipped:", e); // a check that breaks must never block a run
