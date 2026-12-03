@@ -159,6 +159,169 @@ def _base_instructions(segments: int, total_length: float, segment_length: float
     return text
 
 
+_LINE_RE = re.compile(r"^\s*(\d+):(\d+(?:\.\d+)?)\s*-\s*(\d+):(\d+(?:\.\d+)?)\s+(.*)$")
+_SPEAKER_RE = re.compile(r"^([^:\"]{1,40}):\s+(.*)$")
+
+
+def _parse_transcript(text: str) -> list[dict]:
+    """LC Load Audio / LC Dialogue / LC Transcribe lines ('0:01.20 - 0:03.40  Alice: hi') -> [{start, end, speaker, text}].
+    The speaker is optional; '(no speaker)' counts as none. Lines in any other shape are skipped."""
+    out = []
+    for ln in (text or "").splitlines():
+        m = _LINE_RE.match(ln)
+        if not m:
+            continue
+        words = m.group(5).strip()
+        speaker = ""
+        sm = _SPEAKER_RE.match(words)
+        if sm:
+            speaker, words = sm.group(1).strip(), sm.group(2).strip()
+            if speaker.lower() == "(no speaker)":
+                speaker = ""
+        words = words.strip().strip('"').strip()
+        if words:
+            out.append({"start": int(m.group(1)) * 60 + float(m.group(2)),
+                        "end": int(m.group(3)) * 60 + float(m.group(4)), "speaker": speaker, "text": words})
+    return out
+
+
+def _lines_by_segment(lines: list[dict], segments: int, segment_length: float) -> list[list[dict]]:
+    """Each line goes to the segment it starts in, timed on that segment's own clock."""
+    out: list[list[dict]] = [[] for _ in range(segments)]
+    for ln in lines:
+        i = min(segments - 1, max(0, int(ln["start"] // segment_length)))
+        local = dict(ln, start=ln["start"] - i * segment_length, end=ln["end"] - i * segment_length)
+        out[i].append(local)
+    return out
+
+
+def _dialogue_instructions(per_segment: list[list[dict]]) -> str:
+    text = (
+        "SPOKEN LINES ARE FIXED: a real recording plays under this video. Its lines and their times are listed below "
+        "for each segment. Do NOT write the spoken words yourself. Where a line is spoken, write its marker as a "
+        "sentence of its own, in time order between your other beats, with who says it as seen on screen: "
+        "[LINE 1 | the woman in the parka]. The marker is replaced with the real words at the real time afterward. "
+        "Plan the beats around each line's time: the speaker faces the listener and keeps still while talking. "
+        "Write no other dialogue, no humming or singing, and no mouth movement between lines. A segment with no "
+        "lines has nobody speaking.\n"
+    )
+    for i, lines in enumerate(per_segment, start=1):
+        text += f"Segment {i}:\n"
+        if not lines:
+            text += "  (no lines: nobody speaks)\n"
+        for n, ln in enumerate(lines, start=1):
+            who = f" spoken by {ln['speaker']}" if ln["speaker"] else ""
+            text += f"  [LINE {n}] from {ln['start']:.2f} to {ln['end']:.2f} seconds{who}: \"{ln['text']}\"\n"
+    return text + "\n"
+
+
+def _norm_words(s: str) -> str:
+    return " ".join(re.sub(r"[^\w\s']", " ", s.lower()).split())
+
+
+_MARKER_RE = re.compile(r"\[\s*LINE\s*(\d+)\s*(?:\|\s*([^\]]*?))?\s*\]", re.IGNORECASE)
+
+
+def _missing_lines(parsed: list[str], per_segment: list[list[dict]]) -> list[str]:
+    issues = []
+    for i, (seg, lines) in enumerate(zip(parsed, per_segment), start=1):
+        marks = {int(m.group(1)) for m in _MARKER_RE.finditer(seg)}
+        have = _norm_words(seg)
+        for n, ln in enumerate(lines, start=1):
+            if n not in marks and _norm_words(ln["text"]) not in have:
+                issues.append(f"segment {i} is missing its [LINE {n} | who] marker")
+    return issues
+
+
+_STAMP_RE = re.compile(r"(\d+(?:\.\d+)?)(\s*seconds)")
+_SENT_END_RE = re.compile(r"[.!?][\"'”’)\]]*\s+")
+_QUOTED_RE = re.compile(r"\"[^\"]{2,}\"|“[^”]{2,}”")
+
+
+def _drop_quoted(seg: str) -> str:
+    """Every sentence with quoted words comes out: the real lines go back in from the transcript, anything else the
+    model quoted is dialogue the recording doesn't have."""
+    spans = []
+    for q in _QUOTED_RE.finditer(seg):
+        start = 0
+        for m in _SENT_END_RE.finditer(seg, 0, q.start()):
+            start = m.end()
+        m = _SENT_END_RE.search(seg, q.end() - 2)  # from inside the quote, so 'says, "Hi." She' ends at the quote
+        spans.append((start, max(m.end() if m else len(seg), q.end())))
+    for a, b in sorted(spans, reverse=True):
+        seg = seg[:a] + " " + seg[b:]
+    return seg
+
+
+_SPEECH_RE = re.compile(r"\b(speak\w*|spoke|voice\w*|whisper\w*|mutter\w*|murmur\w*|says?|said|saying|talk\w*|"
+                        r"mouth\w*|lips?|hum\w*|sing\w*|sang)\b", re.IGNORECASE)
+
+
+def _drop_speech(seg: str) -> str:
+    """Sentences about talking that aren't the real lines come out ('her voice drops to a whisper', 'she stops
+    speaking'): mouth-adjacent words keep H3's mouth moving between the lines."""
+    out, start = [], 0
+    for m in list(_SENT_END_RE.finditer(seg)) + [None]:
+        end = m.end() if m else len(seg)
+        sentence = seg[start:end]
+        if not _SPEECH_RE.search(sentence):
+            out.append(sentence)
+        start = end
+        if m is None:
+            break
+    return "".join(out)
+
+
+def _sentence_bounds(seg: str, a: int, b: int) -> tuple[int, int]:
+    start = 0
+    for m in _SENT_END_RE.finditer(seg, 0, a):
+        start = m.end()
+    m = _SENT_END_RE.search(seg, b)
+    return start, (m.end() if m else len(seg))
+
+
+def _tidy(s: str) -> str:
+    return re.sub(r"\s{2,}", " ", s).strip()
+
+
+def _default_speaker(story: str) -> str:
+    """Who says a line the transcript names no one for: 'she' / 'he' when the story only has one of them, else 'they'."""
+    s = (story or "").lower()
+    her = bool(re.search(r"\b(she|her|woman|girl|lady)\b", s))
+    him = bool(re.search(r"\b(he|his|him|man|boy|guy)\b", s))
+    return "she" if her and not him else "he" if him and not her else "they"
+
+
+def _pin_lines(seg: str, lines: list[dict], default_who: str = "they") -> str:
+    """The model's own timing drifts (a 4B model put a 0.00 s line at 1.20 s, and dropped another), so code writes the
+    lines: each marker (or a sentence where the model quoted the words anyway) comes out, and 'At N seconds, who says,
+    "..."' goes in at the real time, before the first beat that comes after it. A missing line is written in the same way."""
+    whos = {}
+    for n, ln in enumerate(lines, start=1):
+        m = next((x for x in _MARKER_RE.finditer(seg) if int(x.group(1)) == n), None)
+        if m:
+            if (m.group(2) or "").strip():
+                whos[n] = m.group(2).strip()
+            seg = seg[:m.start()] + seg[m.end():]
+    seg = _MARKER_RE.sub("", seg)  # stray markers for lines that don't exist
+    seg = _drop_speech(_drop_quoted(seg))
+    seg = re.sub(r"\s+([.,;:!?])", r"\1", _tidy(seg))
+    seg = re.sub(r"([.!?][\"')]*)(?:\s*[.,;:])+", r"\1", seg)
+    seg = re.sub(r"^[.,;:]\s*", "", seg)
+    for n, ln in sorted(enumerate(lines, start=1), key=lambda x: x[1]["start"]):
+        who = whos.get(n) or ln["speaker"] or default_who
+        words = ln["text"] if ln["text"][-1:] in ".!?" else ln["text"] + "."
+        verb = "say" if who.lower() in ("they", "we", "you") else "says"
+        sentence = f"At {ln['start']:.2f} seconds, {who} {verb}, \"{words}\""
+        at = len(seg)
+        for m in _STAMP_RE.finditer(seg):
+            if float(m.group(1)) > ln["start"] + 1e-6:
+                at = _sentence_bounds(seg, m.start(), m.start())[0]
+                break
+        seg = _tidy(seg[:at] + " " + sentence + " " + seg[at:])
+    return seg
+
+
 def _parse_segments(text: str, segments: int) -> list[str]:
     found = {int(num): body.strip() for num, body in _SEGMENT_RE.findall(text)}
     return [found.get(i, "") for i in range(1, segments + 1)]
@@ -272,6 +435,9 @@ class LCVisionMoviemaker:
                 "top_p": ("FLOAT", {"default": 0.9, "min": 0.0, "max": 1.0, "step": 0.01, "tooltip": "Nucleus sampling threshold. Lower = more focused, higher = more varied."}),
                 "repetition_penalty": ("FLOAT", {"default": 1.1, "min": 0.5, "max": 2.0, "step": 0.01, "tooltip": "Penalizes tokens the model has already used. 1.0 = no penalty."}),
                 "seed": ("INT", {"default": 0, "min": 0, "max": 2**32 - 1, "tooltip": "Sampling seed."}),
+                # a widget, not forceInput: socket-only inputs are listed before story, and a bypassed Moviemaker passes
+                # the first STRING input on, which put the raw transcript in the prompt (Ver 10, 2026-12-01)
+                "transcript": ("STRING", {"multiline": False, "default": "", "tooltip":"Timed lines from LC Load Audio's transcript (or LC Dialogue / LC Transcribe). Each line lands in its segment word for word at its real time. Pair it with a voice reference (REF2VA) so H3 speaks the lines in that voice. Unplug it when LC H3 Audio Sync is on: quoted lines plus Sync = silence. end_pad_seconds is ignored while this is plugged in."}),
             },
         }
 
@@ -313,6 +479,7 @@ class LCVisionMoviemaker:
         top_p: float = 0.9,
         repetition_penalty: float = 1.1,
         seed: int = 0,
+        transcript: str = "",
     ) -> tuple:
         if vision_model is None or (getattr(vision_model, "llm", None) is None
                                     and getattr(vision_model, "build_params", None) is None):
@@ -351,10 +518,18 @@ class LCVisionMoviemaker:
         # per-segment) so it shrinks every segment proportionally and the clock math
         # in _base_instructions/_segment_issues stays internally consistent -- the
         # model is never shown a number our own validation doesn't also use.
-        planned_length = max(1.0, length_seconds - max(0.0, end_pad_seconds))
+        lines = _parse_transcript(transcript)
+        if transcript and transcript.strip() and not lines:
+            print("[LC Vision] Moviemaker: transcript plugged in but no timed lines found ('0:01.20 - 0:03.40  text'); ignoring it.")
+        # A real recording sets the clock: no end pad, or the lines would drift off the track.
+        planned_length = float(length_seconds) if lines else max(1.0, length_seconds - max(0.0, end_pad_seconds))
         segment_length = planned_length / segments
+        per_segment = _lines_by_segment(lines, segments, segment_length) if lines else []
 
-        system_prompt = _base_instructions(segments, planned_length, segment_length, reference_count, has_video) + "\n\n" + preset_system_text
+        system_prompt = _base_instructions(segments, planned_length, segment_length, reference_count, has_video)
+        if per_segment:
+            system_prompt += _dialogue_instructions(per_segment)
+        system_prompt += "\n\n" + preset_system_text
 
         content: list[dict] = [{"type": "text", "text": story.strip() or "Plan a scene."}]
         for idx, ref in enumerate(references, start=1):
@@ -402,6 +577,8 @@ class LCVisionMoviemaker:
         parsed = _parse_segments(raw, segments)
 
         issues = _segment_issues(parsed, segment_length)
+        if per_segment:
+            issues += _missing_lines(parsed, per_segment)
         if issues:
             print(f"[LC Vision] Moviemaker: issues on first pass ({'; '.join(issues)}); retrying once.")
             retry_system = system_prompt + (
@@ -412,7 +589,18 @@ class LCVisionMoviemaker:
             )
             raw_retry = _call(retry_system, effective_content, max(0.2, temperature - 0.2), seed + 1)
             parsed_retry = _parse_segments(raw_retry, segments)
-            parsed = _merge_best_segments(parsed, parsed_retry)
+            merged = _merge_best_segments(parsed, parsed_retry)
+            if per_segment:  # the version that keeps the real lines wins, whatever its length
+                for i, lines in enumerate(per_segment):
+                    ok = lambda s: bool(s) and not _missing_lines([s], [lines])
+                    retry_seg = parsed_retry[i] if i < len(parsed_retry) else ""
+                    if not ok(merged[i]):
+                        merged[i] = retry_seg if ok(retry_seg) else (parsed[i] if ok(parsed[i]) else merged[i])
+            parsed = merged
+
+        if per_segment:
+            who = _default_speaker(story)
+            parsed = [_pin_lines(seg, lines, who) if seg else seg for seg, lines in zip(parsed, per_segment)]
 
         # The model plans each segment on its own local 0.00-based clock (see rule 1
         # in _base_instructions) -- shift each one onto the global timeline here,

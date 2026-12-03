@@ -240,6 +240,9 @@ Plans a video as N independently-generated segments in **one** LLM call, not N c
 - **Four reference images plus one reference video.** `reference_image_1..4` write back as `<Picture N>` tied to `[Shot N]`. `reference_video` labels as `<Target Video>` and feeds motion/style continuity rather than needing the same per-reference description treatment as a still.
 - **Segments plan on their own local clock.** Early on, the model tried (and reliably failed) to track a running global timestamp across segments itself, it kept resetting to 0:00 no matter how explicitly that was spelled out. Each segment now plans on its own self-contained clock instead, the thing it's actually good at, and the real global timeline gets stitched in afterward by code. Exact every time.
 - **`length_seconds`** defaults to 10.
+- **`transcript`** (optional): plug in **LC Load Audio**'s transcript and every line lands in its segment word for word, at its real time. Pair it with a voice reference (REF2VA) so H3 speaks the lines in that voice. Unplug it when **LC H3 Audio Sync 🎤** is on: quoted lines plus Sync = silence.
+    - Cut the clip in LC Load Audio and leave Audio Sync's `start_seconds` at 0, or the lines drift.
+    - `end_pad_seconds` is ignored while it's plugged in.
 
 ---
 
