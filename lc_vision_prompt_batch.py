@@ -10,8 +10,9 @@ Each queue it writes N variants in one JSON answer (a short idea, then one new t
 node pastes them into the base. Kept text is never rewritten by the model, so the person, the outfit and the look stay
 word for word. A new seed = a new batch of N. `variation` is the token budget each variant may spend.
 
-Optional: Enhance base (once; kept on the node until cleared or the base changes), with a style tag and a max_tokens
-length. To start from a picture, caption it first (LC Vision Caption, optionally through LC Vision Filter), edit the
+Nothing to vary = the node is a Prompt Enhancer: it always enhances, a new one every queue. With parts to vary, enhance_base decides: once, kept on the node until
+cleared or the base changes.
+A style tag and a max_tokens length. To start from a picture, caption it first (LC Vision Caption, optionally through LC Vision Filter), edit the
 caption, then paste it into the prompt box.
 """
 from __future__ import annotations
@@ -55,8 +56,8 @@ SPLIT_RULES = (
 
 VARIANT_RULES = (
     "You write variations for a batch image generator. You get the numbered phrases of a prompt that must change. "
-    "Write {n} variants. For each variant first name the new idea in a few words (idea), then give one new text per "
-    "phrase, in the same order (texts).\n"
+    "Write {n} variants. For each variant first name the new idea in a few words (idea), then for every phrase pN "
+    "(texts): was = that phrase exactly as given, now = its new text.\n"
     "Picked parts: {parts}. Each variant's idea is a new, specific, believable version of them. Spread the ideas far "
     "apart: different from the original and from each other in kind, not just in name (for a place: other terrain, "
     "climate, country, indoors or outdoors, city or wild; for a time of day: the whole day from dawn to night; for a "
@@ -100,8 +101,49 @@ CHECK_RULES = (
     "JSON only.")
 
 
+def _tokens(vm, text: str) -> int:
+    """Token count with the vision model's own tokenizer (about 0.75 words a token when it has none)."""
+    llm = getattr(vm, "llm", None)
+    if llm is not None and hasattr(llm, "tokenize"):
+        try:
+            return len(llm.tokenize((text or "").encode("utf-8", "ignore"), add_bos=False))
+        except Exception:
+            pass
+    return int(len((text or "").split()) / 0.75) + 1
+
+
+def _fit(vm, text: str, limit: int) -> str:
+    """Back to the last whole sentence that fits under limit tokens (a variant that still ran long)."""
+    if _tokens(vm, text) <= limit:
+        return text
+    ends = [m.end() for m in re.finditer(r"[.!?…][\"')\]]*(?=\s|$)", text)]
+    for e in reversed(ends):
+        if _tokens(vm, text[:e]) <= limit:
+            return text[:e].strip()
+    words = text.split()
+    while words and _tokens(vm, " ".join(words)) > limit:
+        words = words[:-max(1, len(words) // 20)]
+    return " ".join(words).rstrip(",;: ")
+
+
 def _h(*parts: str) -> str:
     return hashlib.sha1("\x1f".join(parts).encode("utf-8")).hexdigest()[:16]
+
+
+def _enhance(vm: LCVisionModel, raw: str, style: str, max_tokens, seed: int) -> str:
+    """The batch's own enhance (ENHANCE_RULES). Qwen3 / 3.5 can think past the whole cap and answer nothing: then it
+    asks again with thinking switched off (LC Vision Prompt Enhancer's way). The raw text back = the model gave nothing."""
+    user = ("/no_think\n" if getattr(vm, "is_qwen3_family", False) else "") + apply_style_tag_to_text(raw, style or "None")
+    r = generate_with_recovery(vm, messages=[{"role": "system", "content": ENHANCE_RULES + budget_line(max_tokens)},
+                                             {"role": "user", "content": user}],
+                               max_tokens=int(max_tokens), temperature=0.6, top_p=0.95, repeat_penalty=1.05, seed=seed)
+    text = trim_to_sentence(strip_thinking((r["choices"][0].get("message", {}).get("content") or "").strip()), r)
+    if not text.strip() and getattr(vm, "is_qwen3_family", False) and getattr(vm, "llm", None) is not None:
+        from .lc_vision_prompt_enhancer import LCVisionPromptEnhancer
+        print("[LC Vision] Prompt Batch: the enhance came back empty (thinking ran out the cap): asking again without it.")
+        text = LCVisionPromptEnhancer()._no_think(vm, ENHANCE_RULES, apply_style_tag_to_text(raw, style or "None"),
+                                                  int(max_tokens), 0.6, 0.95, 1.05, seed)
+    return re.sub(r"\s+", " ", text or "").strip() or raw
 
 
 def _parts(vary: str) -> list[str]:
@@ -163,6 +205,11 @@ bridge pier dock harbor river lake sea ocean beach sand dunes mountains mountain
 raindrops windowsill sill""".split())
 _FILM = set("bokeh grain grainy film lens aperture focus depth exposure".split())
 _PERSON = set("""woman women man men girl girls boy boys person lady gentleman child kid teen teenager""".split())
+# where she looks is the camera, never the place: "looking at the viewer" became "looking at the window"
+_GAZE = set("viewer viewers camera lens audience".split())
+# an animal is a subject like her: "a tabby cat" in the desert stays a tabby cat (it became a "sand cat")
+_ANIMAL = set("""cat cats kitten kitty dog dogs puppy pup bird birds parrot owl horse horses pony fox wolf rabbit bunny
+cow goat sheep deer bear lion tiger""".split())
 # words that name the place itself: with Location picked, the phrase is the place
 PLACE_HEAD = set("""setting location background backdrop surroundings environment landscape scenery outdoor outdoors
 indoor indoors interior exterior wooded woods woodland""".split())
@@ -251,15 +298,18 @@ def _words(text: str) -> set[str]:
 
 # a long phrase is cut again before these words when an article follows ("a blonde woman | in a parka | with a big
 # fur-lined hood | next to a window"), so a short prompt with no commas still splits into person / outfit / place
-_CUT = re.compile(r"\s+(?=(?:in|with|wearing|next to|beside|near|on|at|under|by|holding|inside|outside|against|among)\s+"
-                  r"(?:a|an|the|her|his|their|some|old|big|small)\b)", re.I)
+_CUT = re.compile(r"\s+(?=(?:in|with|wearing|next to|beside|near|on|at|under|by|holding|inside|outside|against|among|"
+                  r"from|behind|through|beyond|is|are)\s+(?:a|an|the|her|his|their|some|old|big|small)\b)", re.I)
+# a phrase ends at . , ; : ! ? only when a space or the end follows ("4:5", "2.5", "f/1.8" stay whole), and at a line
+# break (a blank-line gap in the prompt is a break, never glue)
+_PIECE = re.compile(r"(?:[^.,;:!?\n]|[.,;:!?](?=\S))+")
 
 
 def _phrases(base: str) -> list[tuple[int, int, str]]:
-    """The base cut into short phrases at sentence ends, commas and semicolons (and long ones again at "in a", "with
-    a", "next to a" ...): (start, end, text)."""
+    """The base cut into short phrases at sentence ends, commas, semicolons and line breaks (and long ones again at
+    "in a", "with a", "next to a", "from the", "is a" ...): (start, end, text)."""
     out = []
-    for m in re.finditer(r"[^.,;:!?]+", base):
+    for m in _PIECE.finditer(base):
         t = m.group(0)
         lead = len(t) - len(t.lstrip())
         t2 = t.strip()
@@ -310,6 +360,10 @@ def _fill(base: str, spans, texts) -> str:
     for n, (sp, t) in enumerate(zip(spans, texts)):
         s, e, orig = sp[0], sp[1], sp[2]
         t = re.sub(r"^\s*\d+[.)]\s+", "", str(t)).strip().strip(",;") or orig  # the 9B numbers its texts ("1. next to")
+        t = re.sub(r"\*{1,2}([^*]+)\*{1,2}", r"\1", t).replace("**", "").strip() or orig  # no markdown bold ("**cave**")
+        # a phrase in the middle of a sentence never ends one ("A sign. Carved in rock reads ...")
+        if orig and not re.search(r"[.!?][\"')\]]*$", orig) and not re.match(r"\s*(?:[.!?]|$)", base[e:]):
+            t = re.sub(r"(?<=\w)[.!?]+$", "", t.strip())
         # the model sometimes runs on into the words that come next ("wide view with the whole fortress ..." twice,
         # which draws the person twice): drop that repeat
         nxt = base[e:starts[n + 1]].strip(" ,;.")
@@ -320,6 +374,14 @@ def _fill(base: str, spans, texts) -> str:
                 i = t.lower().rfind(rep.lower())
                 t = (t[:i] + t[i + len(rep):]).strip(" ,;")
                 t = re.sub(r"\s{2,}", " ", t) or orig
+        # ... or into the first words of what follows ("faintly seen is a tabby cat" + "is a tabby cat with a bow
+        # tie"): the longest such start it ends on comes off
+        follow_w = re.split(r"[.,;:!?\n]", base[e:].lstrip(" ,;"))[0].split()
+        for k in range(len(follow_w), 1, -1):
+            pre = " ".join(follow_w[:k])
+            if len(pre) > 8 and t.lower().endswith(pre.lower()) and not orig.lower().endswith(pre.lower()):
+                t = t[:-len(pre)].rstrip(" ,;") or orig
+                break
         # ... or repeats the word just before it ("standing" + "standing in a flooded tunnel")
         prev = re.search(r"([A-Za-z'-]+)\s*$", base[:s])
         if prev and orig and t.lower().startswith(prev.group(1).lower() + " ") \
@@ -349,15 +411,17 @@ class LCVisionPromptBatch:
                                                       "edit it, paste it here."}),
                 "vary": ("STRING", {"default": "Location",
                                     "tooltip": "What changes, comma separated. Pick from the list button or type your own "
-                                               "(Location, Time of day, Hair color, Outfit ...). Everything else stays word for word."}),
+                                               "(Location, Time of day, Hair color, Outfit ...). Everything else stays word for word. "
+                                               "Empty = a Prompt Enhancer: every queue enhances the base."}),
                 "count": ("INT", {"default": 10, "min": 1, "max": 50,
                                   "tooltip": "Prompts per queue: one picture each. A new seed writes a new batch."}),
                 "variation": ("INT", {"default": 60, "min": 10, "max": 400, "step": 5,
                                       "tooltip": "Token budget each variant may spend on the parts that change. "
                                                  "Low = a quick swap, high = a rich new description."}),
                 "enhance_base": ("BOOLEAN", {"default": False,
-                                             "tooltip": "Enhance the base once. The result is kept on the node through every seed "
-                                                        "until you clear it or change the base prompt."}),
+                                             "tooltip": "For the wildcard use (parts to vary): enhance the base once, kept through "
+                                                        "every seed until you clear it or change the base prompt. Nothing to "
+                                                        "vary: the node always enhances, a new one every queue, on or off."}),
                 "seed": ("INT", {"default": 0, "min": 0, "max": 2**32 - 1, "control_after_generate": True,
                                  "tooltip": "New seed = new batch of variants."}),
             },
@@ -369,9 +433,9 @@ class LCVisionPromptBatch:
                                                   "tooltip": "Rewrites the base once in this style (Anime, Cinematic, B&W ...), "
                                                              "kept like an enhanced base. Every variant carries it."}),
                 "max_tokens": ("INT", {"default": 300, "min": 32, "max": 2048, "step": 8,
-                                       "tooltip": "Length of the enhanced or styled base, so of every prompt in the batch. "
-                                                  "Lower = shorter prompts, higher = richer ones. Used when enhance_base "
-                                                  "is on or a style_tag is picked."}),
+                                       "tooltip": "Token limit for every prompt in the batch: the enhanced base and every variant "
+                                                  "stay under it. 300 suits a wildcard batch. For more enhanced prompts, "
+                                                  "use 500 - 650 tokens."}),
             },
         }
 
@@ -396,26 +460,31 @@ class LCVisionPromptBatch:
         finally:
             release(kwargs.get("vision_model", args[0] if args else None))
 
-    def _base(self, vm, base_prompt, enhance_base, kept_base, kept_for, seed, style_tag, max_tokens):
-        """(base in use, kept text, kept key). The kept text is reused while the key matches."""
+    def _base(self, vm, base_prompt, enhance_base, kept_base, kept_for, seed, style_tag, max_tokens, fresh=False):
+        """(base in use, kept text, kept key). The kept text is reused while the key matches. fresh = nothing to vary:
+        the node is a Prompt Enhancer, so it always enhances (enhance_base or not), every queue, keeping nothing.
+        enhance_base only decides for the wildcard use (parts to vary)."""
         raw = (base_prompt or "").strip()
         style = style_tag if style_tag and style_tag != "None" else ""
-        if not raw or not (enhance_base or style):
+        if not raw or not (fresh or enhance_base or style):
             return raw, kept_base or "", kept_for or ""
+        if fresh:  # nothing picked to vary: a new enhance every queue (seed), like LC Vision Prompt Enhancer
+            text = _enhance(vm, raw, style, max_tokens, seed)
+            print(f"[LC Vision] Prompt Batch: {'styled (' + style + ') and ' if style else ''}enhanced the base "
+                  "(nothing to vary: a new one every queue).")
+            return text, kept_base or "", kept_for or ""
         key = _h("enhance", raw, style, str(int(max_tokens)))
-        if (kept_base or "").strip() and kept_for == key:
+        if (kept_base or "").strip() and kept_for == key and kept_base.strip() != raw:
             return kept_base.strip(), kept_base, key
-        user = ("/no_think\n" if getattr(vm, "is_qwen3_family", False) else "") + apply_style_tag_to_text(raw, style or "None")
-        r = generate_with_recovery(vm, messages=[{"role": "system", "content": ENHANCE_RULES + budget_line(max_tokens)},
-                                                 {"role": "user", "content": user}],
-                                   max_tokens=int(max_tokens), temperature=0.6, top_p=0.95, repeat_penalty=1.05, seed=seed)
-        text = strip_thinking((r["choices"][0].get("message", {}).get("content") or "").strip())
-        text = re.sub(r"\s+", " ", trim_to_sentence(text, r)).strip() or raw
+        text = _enhance(vm, raw, style, max_tokens, seed)
+        if text == raw:  # the model gave nothing back: the base as written this run, nothing kept, tries again next run
+            print("[LC Vision] Prompt Batch: the enhance came back empty, the base goes out as written this run.")
+            return raw, "", ""
         print(f"[LC Vision] Prompt Batch: {'styled (' + style + ') and ' if style else ''}enhanced the base (kept until cleared).")
         return text, text, key
 
     def _split(self, vm, base, parts, seed):
-        key = _h(base, ",".join(p.lower() for p in parts), "v7")
+        key = _h(base, ",".join(p.lower() for p in parts), "v8")
         if key in _SPLITS:
             return _SPLITS[key]
         ph = _phrases(base)
@@ -444,6 +513,13 @@ class LCVisionPromptBatch:
             for i, (_, _, t) in enumerate(ph):
                 if set(re.findall(r"[a-z]+", t.lower())) & PLACE_HEAD and not _unpicked_self(parts, t):
                     labels[i] = "vary"
+        if place and not {p.lower() for p in parts} & {"lighting", "time of day"}:
+            # "soft daylight" on its own is the light, never the place: it follows (the model called it vary on some
+            # runs, it was merged into the place phrase and lost its "soft")
+            for i, (_, _, t) in enumerate(ph):
+                w = _words(t)
+                if labels[i] == "vary" and w and not (w - LEX["lighting"] - _SHARED):
+                    labels[i] = "follow"
         # a kept phrase that names something from a vary phrase ("crisp fortress masonry", "looking out to sea") would
         # contradict the new version: it follows
         vwords = set()
@@ -508,7 +584,7 @@ class LCVisionPromptBatch:
         # the clash check never gets her (person, face, hair, clothes) or the style words: those always fit a new place
         # ("a blonde woman in a parka" became "a desert woman in a turban")
         keeps = [(s, e, t) for (s, e, t), lab in zip(ph, labels) if lab == "keep" and not _unpicked_self(parts, t)
-                 and not set(re.findall(r"[a-z]+", t.lower())) & (_PERSON | GROUPS["style"][1])]
+                 and not set(re.findall(r"[a-z]+", t.lower())) & (_PERSON | _GAZE | _ANIMAL | GROUPS["style"][1])]
         split = {"spans": spans, "old": sorted((old_words & changing) | vwords | place_old), "keeps": keeps,
                  "self_only": self_only, "added": added}
         if any(sp[3] == "VARY" for sp in spans):
@@ -517,12 +593,17 @@ class LCVisionPromptBatch:
 
     def _variants(self, vm, base, spans, parts, n, variation, seed, old=None, added=None):
         k = len(spans)
+        # each answer names its phrase first (locked to it): in a plain list one merged answer pushed every later text
+        # a slot over ("A plaque in a real studio. On the mountain reads ...", two cats at the end)
+        texts_schema = {"type": "object", "properties": {
+            f"p{i + 1}": {"type": "object", "properties": {"was": {"type": "string", "enum": [t or "(new)"]},
+                                                          "now": {"type": "string"}}, "required": ["was", "now"]}
+            for i, (_, _, t, _) in enumerate(spans)}, "required": [f"p{i + 1}" for i in range(k)]}
         idea = {"type": "string"}
         if [p.lower() for p in parts] in (["camera angle"], ["framing"]):
             idea = {"type": "string", "enum": CAMERA_IDEAS}
         schema = {"type": "object", "properties": {"variants": {"type": "array", "minItems": n, "maxItems": n, "items": {
-            "type": "object", "properties": {"idea": idea, "texts": {
-                "type": "array", "minItems": k, "maxItems": k, "items": {"type": "string"}}},
+            "type": "object", "properties": {"idea": idea, "texts": texts_schema},
             "required": ["idea", "texts"]}}}, "required": ["variants"]}
         prot = _protected(parts)
 
@@ -538,18 +619,22 @@ class LCVisionPromptBatch:
             return f"   (these words must stay: {', '.join(keep)})"
 
         listing = "\n".join(
-            f"{i + 1}. [{kind}] {t}{note(t, kind)}" if t else f"{i + 1}. [VARY] (not in the prompt yet: write a short "
+            f"p{i + 1}. [{kind}] {t}{note(t, kind)}" if t else f"p{i + 1}. [VARY] (not in the prompt yet: write a short "
                                                               f"phrase that states the "
                                                               f"{', '.join((added or {}).get(s, parts))} only)"
             for i, (s, _, t, kind) in enumerate(spans))
         old = sorted(old or set().union(*[_words(t) for _, _, t, kind in spans if kind == "VARY"]) or {"none"})
         rules = VARIANT_RULES.format(n=n, parts=", ".join(parts), words=max(4, int(variation * 0.7)), old=", ".join(old))
         user = f"The whole prompt, for context:\n{base}\n\nPhrases to change:\n{listing}"
-        tokens = min(16000, n * (variation + 10 * k + 20) + 200)
+        tokens = min(16000, n * (variation + 10 * k + 20 + sum(len(t) // 3 + 6 for _, _, t, _ in spans)) + 200)
         data = _json(_ask(vm, rules, user, tokens, 0.95, seed, schema))
         rows = []
         for v in data.get("variants") or []:
             t = v.get("texts") if isinstance(v, dict) else None
+            if isinstance(t, dict):
+                t = [(t.get(f"p{i + 1}") or {}).get("now") if isinstance(t.get(f"p{i + 1}"), dict) else None
+                     for i in range(k)]
+                t = None if any(x is None for x in t) else t
             if isinstance(t, list) and len(t) == k:
                 # "orchard at golden hour" with no time of day picked: the time comes off the idea, or every fix
                 # below pulls the night prompt toward it
@@ -620,7 +705,7 @@ class LCVisionPromptBatch:
                 if ok:
                     r["texts"][j] = f
                     fixed_n += 1
-                elif (keep or sneak) and orig and spans[j][3] != "VARY":
+                elif (keep or sneak) and orig and spans[j][3] != "VARY" and not (_words(orig) & old):
                     # the fix missed: the original is safer than a changed time of day. Never on the picked part
                     # itself: "in an autumn forest" put back undid the whole new location (the season word inside it
                     # could not be kept), and every variant came out unchanged
@@ -631,7 +716,10 @@ class LCVisionPromptBatch:
                     # forest): drop those words here, the rest of the phrase stays as it was
                     cut = re.sub(rf"\b(?:{'|'.join(map(re.escape, left))})\b\s*", "", t, flags=re.I)
                     cut = re.sub(r"\s{2,}", " ", cut).strip(" ,;")
-                    if len(cut.split()) >= 2:
+                    # "The back wall has" minus "back wall" = "The has": the cut may not leave an article on a verb
+                    if len(cut.split()) >= 2 and not re.search(
+                            r"\b(?:the|a|an|its|their|her|his)\s+(?:has|have|had|is|are|was|were|holds|hold|says|"
+                            r"reads|shows|features)\b", cut, re.I) and not re.match(r"(?:has|is|are|holds)\b", cut, re.I):
                         r["texts"][j] = cut
                         fixed_n += 1
         if fixed_n or restored:
@@ -680,13 +768,22 @@ class LCVisionPromptBatch:
         if vision_model is None or (getattr(vision_model, "llm", None) is None
                                     and getattr(vision_model, "build_params", None) is None):
             raise ValueError("[LC Vision] Prompt Batch received no model: connect an LC Vision Loader.")
-        base, kept, key = self._base(vision_model, base_prompt, enhance_base, kept_base, kept_for, seed, style_tag,
-                                     max_tokens)
-        if not base:
-            raise ValueError("[LC Vision] Prompt Batch: write a base prompt (to start from a picture, caption it first).")
         parts = _parts(vary)
         n = int(count)
+        base, kept, key = self._base(vision_model, base_prompt, enhance_base, kept_base, kept_for, seed, style_tag,
+                                     max_tokens, fresh=not parts)
+        if not base:
+            raise ValueError("[LC Vision] Prompt Batch: write a base prompt (to start from a picture, caption it first).")
+        # every prompt out stays under max_tokens. A base you wrote longer than that is never cut: then its own
+        # length is the limit, so the variants don't grow past it
+        limit = int(max_tokens)
+        if base == (base_prompt or "").strip():
+            limit = max(limit, _tokens(vision_model, base))
         prompts, marked, ideas, removed = [], base, [], ""
+        if not parts and base != (base_prompt or "").strip():  # enhance only: every prompt its own enhance, like the Enhancer
+            prompts = [base] + [_enhance(vision_model, (base_prompt or "").strip(),
+                                         style_tag if style_tag and style_tag != "None" else "", max_tokens, seed + i)
+                                for i in range(1, n)]
         if parts:
             split = self._split(vision_model, base, parts, seed)
             spans, old = split["spans"], set(split.get("old") or [])
@@ -696,9 +793,15 @@ class LCVisionPromptBatch:
                 removed = ("Base, with what changes marked ([vary] {follow}):\n" + marked + "\n\nRemoved:\n"
                            + "\n".join(f"- {kind.lower()}: {t or '(added: ' + ', '.join(added.get(a, parts)) + ')'}"
                                        for a, _, t, kind in spans))
-                rows = self._variants(vision_model, base, spans, parts, n, int(variation), seed, old, added)
+                # the variant spends at most what max_tokens leaves after the kept text
+                room = limit - (_tokens(vision_model, base) - sum(_tokens(vision_model, t) for _, _, t, _ in spans))
+                spend = max(10, min(int(variation), room))
+                if spend < int(variation):
+                    print(f"[LC Vision] Prompt Batch: variation {int(variation)} -> {spend} tokens, so every prompt "
+                          f"stays under max_tokens ({limit}).")
+                rows = self._variants(vision_model, base, spans, parts, n, spend, seed, old, added)
                 if len(rows) < n:  # cut short (token cap): one more call for the rest
-                    rows += self._variants(vision_model, base, spans, parts, n - len(rows), int(variation), seed + 1,
+                    rows += self._variants(vision_model, base, spans, parts, n - len(rows), spend, seed + 1,
                                            old, added)
                 rows = rows[:n]
                 extra = ([[] for _ in rows] if split.get("self_only")
@@ -725,6 +828,11 @@ class LCVisionPromptBatch:
             prompts = [base] * n
         while len(prompts) < n:  # the model came up short twice: fill with the base so the count holds
             prompts.append(base)
+        over = sum(1 for t in prompts if _tokens(vision_model, t) > limit)
+        if over:
+            prompts = [_fit(vision_model, t, limit) for t in prompts]
+            print(f"[LC Vision] Prompt Batch: {over} prompt(s) ran over max_tokens ({limit}): cut back to the last whole "
+                  "sentence.")
         return {"ui": {"lc_batch": [{"kept_base": kept, "kept_for": key, "marked": marked, "count": len(prompts),
                                      "ideas": ideas}]},
                 "result": (prompts, base, "\n".join(prompts), len(prompts), removed)}
