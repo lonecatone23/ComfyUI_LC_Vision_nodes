@@ -25,8 +25,8 @@ export const REPLACEMENTS = {
   "GetImageSizeAndCount": { native: ["GetImageSize"], lc: ["LCGetImage"] },
   "ImageConcanate": { native: ["ImageStitch"], lc: ["LCImageStitchMulti"] },
   "ImageBatchMulti": { native: ["ImageBatch"], lc: ["LCBatchImage"] },
-  "INTConstant": { native: ["PrimitiveInt"], lc: ["LCSlider"] },
-  "FloatConstant": { native: ["PrimitiveFloat"], lc: ["LCSlider"] },
+  "INTConstant": { native: ["PrimitiveInt"] },
+  "FloatConstant": { native: ["PrimitiveFloat"] },
   "StringConstant": { native: ["PrimitiveString"] },
   "StringConstantMultiline": { native: ["PrimitiveStringMultiline"], lc: ["LCPositive"] },
   // Comfyroll

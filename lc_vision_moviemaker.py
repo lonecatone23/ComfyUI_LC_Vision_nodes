@@ -64,8 +64,20 @@ def _load_presets() -> dict[str, dict]:
         return {}
 
 
+def _beat_grid(span: float) -> str:
+    """The beat times written out for the model, about every 2.5 s, the last one a little before the end.
+    Qwen3-VL 4B / 8B copy any number they are shown: the old 'land within the final 2.32 seconds' rule came back as
+    scenes ending at 2.32 s (12-06). A ready list of stamps is copied too, so the scene fills the span."""
+    return ", ".join(f"{t:.2f}" for t in _beat_times(span))
+
+
+def _beat_times(span: float) -> list[float]:
+    n = max(3, round(span / 2.5))
+    last = max(0.5, span - max(1.0, span * 0.1))
+    return [last * k / (n - 1) for k in range(n)]
+
+
 def _base_instructions(segments: int, total_length: float, segment_length: float, reference_count: int, has_video: bool = False) -> str:
-    buffer = max(1.0, segment_length * 0.15)
     text = (
         f"You are planning a {total_length:g}-second video as {segments} separate "
         f"{segment_length:g}-second segments -- {segments} SEPARATE generation calls to a "
@@ -105,10 +117,11 @@ def _base_instructions(segments: int, total_length: float, segment_length: float
         f"of stopping. Exception: if the segment is built around a spoken line, do not pad it "
         f"with extra mouth- or speech-adjacent business to fill time -- see the dialogue rule "
         f"below; a shorter, cleaner segment beats a longer one that confuses the renderer's "
-        f"mouth movement. The LAST new action in a segment MUST land within about the final "
-        f"{buffer:.2f} seconds of that segment's own span: late enough to use the available "
-        f"time, but never exactly at or after that segment's own end-of-range timestamp, which "
-        f"leaves no time to render.\n\n"
+        f"mouth movement. That never means ending early: every line and action the story gives "
+        f"still happens, in story order, across the whole span. Use these timestamps for the beats, in order, "
+        f"one beat each: {_beat_grid(segment_length)} seconds. Every one of them is used, the last one "
+        f"included, so the segment fills its whole span. Actions that happen at the same moment share one "
+        f"stamp.\n\n"
         f"If the story includes a specific spoken line (quoted dialogue), treat it as a single, "
         f"tightly bounded event: state it once, verbatim, in quotes, tied to an explicit short "
         f"timestamp window (e.g. \"at 0.50 seconds, she says, '...'\", clearly finishing within a "
@@ -213,6 +226,104 @@ def _dialogue_instructions(per_segment: list[list[dict]]) -> str:
             who = f" spoken by {ln['speaker']}" if ln["speaker"] else ""
             text += f"  [LINE {n}] from {ln['start']:.2f} to {ln['end']:.2f} seconds{who}: \"{ln['text']}\"\n"
     return text + "\n"
+
+
+def _story_lines(story: str) -> list[str]:
+    """The quoted lines the story asks for, in order ("You're picking up the Bill, right Cat?", "Cat?", "CAT!!!")."""
+    return [q[1:-1].strip() for q in _QUOTED_RE.findall(story or "") if q[1:-1].strip()]
+
+
+def _story_sentences(story: str) -> list[str]:
+    """The story cut into sentences; a quote stays whole ('says "Cat?" as she...' is one sentence)."""
+    out, cur, quote = [], "", None
+    pairs = {'"': '"', "“": "”"}
+    s = (story or "").strip()
+    for i, ch in enumerate(s):
+        cur += ch
+        if quote:
+            if ch == quote:
+                quote = None
+            continue
+        if ch in pairs:
+            quote = pairs[ch]
+            continue
+        nxt = s[i + 1] if i + 1 < len(s) else " "
+        if (ch in ".!?" and nxt.isspace()) or (ch == "\n" and cur.strip()):
+            if cur.strip():
+                out.append(" ".join(cur.split()))
+            cur = ""
+    if cur.strip():
+        out.append(" ".join(cur.split()))
+    return out
+
+
+def _story_beats(story: str, segments: int, segment_length: float) -> list[tuple[int, float, str]]:
+    """Every story sentence gets a beat stamp, in order, spread over all the stamps of all segments.
+    -> [(segment index, local seconds, sentence)]. Several sentences share a stamp when there are more of them."""
+    times = _beat_times(segment_length)
+    n, sents = len(times), _story_sentences(story)
+    total, k = n * segments, len(sents)
+    out = []
+    for i, sentence in enumerate(sents):
+        g = (i * total) // k if k >= total else (round(i * (total - 1) / (k - 1)) if k > 1 else 0)
+        out.append((g // n, times[g % n], sentence))
+    return out
+
+
+def _story_plan(story: str, lines: list[str], segments: int, segment_length: float) -> str:
+    """The story itself, beat by beat, on the stamps. Qwen3-VL 4B / 8B with a picture otherwise describe the picture
+    and drop the story: camera moves vanished, lines went missing or came first-line-only (12-06 tests)."""
+    beats = _story_beats(story, segments, segment_length)
+    if len(beats) < 2 and not lines:
+        return ""
+    text = ("STORY PLAN, follow it beat by beat: each beat happens at its stamp. Write each one out as a full "
+            "visual description; camera moves stay camera moves")
+    text += (", and every quoted line is said once, word for word, in quotes, at its stamp:\n" if lines else ":\n")
+    for seg, t, sentence in beats:
+        where = f"segment {seg + 1}, " if segments > 1 else ""
+        text += f"  {where}at {t:.2f} seconds: {sentence}\n"
+    return text + "Stamps with no beat get only small motion. Never end the scene before the last beat.\n\n"
+
+
+def _line_times(story: str, segments: int, segment_length: float) -> dict[str, tuple[int, float]]:
+    """Where each quoted line sits in the plan: line -> (segment index, local seconds)."""
+    out = {}
+    for seg, t, sentence in _story_beats(story, segments, segment_length):
+        for q in _QUOTED_RE.findall(sentence):
+            out.setdefault(q[1:-1].strip(), (seg, t))
+    return out
+
+
+def _insert_line(seg: str, t: float, who: str, line: str) -> str:
+    """A story line both passes dropped goes in by code, as its own sentence before the first beat after its time."""
+    add = f'At {t:.2f} seconds, {who} says, "{line}"'
+    add += "" if line[-1:] in ".!?" else "."
+    for m in _POINT_RE.finditer(seg):
+        if float(m.group(2)) > t + 0.01:
+            start = 0
+            for s in _SENT_END_RE.finditer(seg, 0, m.start()):
+                start = s.end()
+            return seg[:start] + add + " " + seg[start:]
+    return seg.rstrip() + " " + add
+
+
+def _q_norm(s: str) -> str:
+    return _norm_words(s.replace("’", "'").replace("‘", "'"))
+
+
+def _missing_story_lines(parsed: list[str], lines: list[str]) -> list[str]:
+    """Matched against the quotes in the output, each used once: "Cat?" and "CAT!!!" are both just 'cat', and 'Cat'
+    already sits inside the first line, so plain word matching would count them as there."""
+    pool = [_q_norm(q[1:-1]) for q in _QUOTED_RE.findall(" ".join(s for s in parsed if s))]
+    missing = []
+    for ln in lines:
+        n = _q_norm(ln)
+        hit = next((i for i, q in enumerate(pool) if q == n or (len(n.split()) > 2 and n in q)), None)
+        if hit is None:
+            missing.append(ln)
+        else:
+            pool.pop(hit)
+    return missing
 
 
 def _norm_words(s: str) -> str:
@@ -323,8 +434,25 @@ def _pin_lines(seg: str, lines: list[dict], default_who: str = "they") -> str:
 
 
 def _parse_segments(text: str, segments: int) -> list[str]:
-    found = {int(num): body.strip() for num, body in _SEGMENT_RE.findall(text)}
+    found = {}
+    for num, body in _SEGMENT_RE.findall(text):
+        found.setdefault(int(num), _cut_restart(body.strip()))  # a model that loops writes SEGMENT_1 again: keep the first
     return [found.get(i, "") for i in range(1, segments + 1)]
+
+
+def _cut_restart(seg: str) -> str:
+    """Qwen3-VL 4B sometimes finishes the scene and starts it over from 0.00 inside the same segment (12-06 tests):
+    everything from the sentence where the clock jumps back to the start is dropped."""
+    top = 0.0
+    for m in _POINT_RE.finditer(seg):
+        t = float(m.group(2))
+        if t <= 0.5 and top >= 2.0:
+            start = 0
+            for s in _SENT_END_RE.finditer(seg, 0, m.start()):
+                start = s.end()
+            return seg[:start].rstrip()
+        top = max(top, t)
+    return seg
 
 
 _TIMESTAMP_RE = re.compile(r"(\d+(?:\.\d+)?)(\s*seconds)")
@@ -352,6 +480,36 @@ def _shift_timestamps(text: str, offset: float) -> str:
         return f"{float(m.group(1)) + offset:.2f}{m.group(2)}"
 
     return _TIMESTAMP_RE.sub(_repl, text)
+
+
+# a point in time ("at 2.32 seconds", "by exactly 15.50 seconds"), never a duration ("for 2 seconds")
+_POINT_RE = re.compile(
+    r"\b((?:at|by|until|around|from)\s+(?:about\s+|exactly\s+|around\s+|roughly\s+)?)(\d+(?:\.\d+)?)(\s*seconds)",
+    re.IGNORECASE,
+)
+
+
+def _even_out_timestamps(text: str, span: float) -> str:
+    """Small models bunch the beats up: 0.00, 0.95, 1.32, 2.32 and then the last one at 15.50 of a 16 s scene (it obeys
+    'the last action lands near the end' and nothing else). The max-stamp coverage check passes on that one late stamp.
+    When one gap eats over 40% of the span, or the stamps run backwards, re-time them evenly in the order they appear,
+    from the first stamp to the last (capped at the span). Only point-in-time stamps move; durations stay."""
+    if not text:
+        return text
+    stamps = [float(m.group(2)) for m in _POINT_RE.finditer(text)]
+    if len(stamps) < 3:
+        return text
+    first, last = stamps[0], min(max(stamps), span)
+    if last - first < span * 0.5:
+        return text  # stopped early: the coverage retry deals with that
+    gaps = [b - a for a, b in zip(stamps, stamps[1:])]
+    if max(gaps) <= span * 0.4 and min(gaps) >= 0:
+        return text
+    step = (last - first) / (len(stamps) - 1)
+    it = iter(range(len(stamps)))
+    out = _POINT_RE.sub(lambda m: f"{m.group(1)}{first + next(it) * step:.2f}{m.group(3)}", text)
+    print(f"[LC Vision] Moviemaker: timestamps were bunched ({', '.join(f'{s:g}' for s in stamps)} s); spread them evenly over {first:g}-{last:g} s.")
+    return out
 
 
 def _segment_issues(parsed: list[str], segment_length: float) -> list[str]:
@@ -527,8 +685,11 @@ class LCVisionMoviemaker:
         per_segment = _lines_by_segment(lines, segments, segment_length) if lines else []
 
         system_prompt = _base_instructions(segments, planned_length, segment_length, reference_count, has_video)
+        story_lines = [] if per_segment else _story_lines(story)
         if per_segment:
             system_prompt += _dialogue_instructions(per_segment)
+        else:
+            system_prompt += _story_plan(story, story_lines, segments, segment_length)
         system_prompt += "\n\n" + preset_system_text
 
         content: list[dict] = [{"type": "text", "text": story.strip() or "Plan a scene."}]
@@ -568,6 +729,8 @@ class LCVisionMoviemaker:
                 top_p=top_p,
                 repeat_penalty=repetition_penalty,
                 seed=seed_val,
+                # small models keep writing segments nobody asked for until max_tokens runs out
+                stop=[f"###SEGMENT_{segments + 1}###"],
             )
             if not response or "choices" not in response or not response["choices"]:
                 raise RuntimeError("[LC Vision] Model returned an empty response.")
@@ -579,6 +742,10 @@ class LCVisionMoviemaker:
         issues = _segment_issues(parsed, segment_length)
         if per_segment:
             issues += _missing_lines(parsed, per_segment)
+        gone = _missing_story_lines(parsed, story_lines) if story_lines else []
+        if gone:
+            issues.append("these lines from the story are missing: " + ", ".join(f'"{g}"' for g in gone)
+                          + " -- every story line goes in, word for word, in order, spread over the whole span")
         if issues:
             print(f"[LC Vision] Moviemaker: issues on first pass ({'; '.join(issues)}); retrying once.")
             retry_system = system_prompt + (
@@ -596,11 +763,25 @@ class LCVisionMoviemaker:
                     retry_seg = parsed_retry[i] if i < len(parsed_retry) else ""
                     if not ok(merged[i]):
                         merged[i] = retry_seg if ok(retry_seg) else (parsed[i] if ok(parsed[i]) else merged[i])
+            if story_lines:  # the pass that keeps the most story lines wins, then the one that runs longest
+                def score(p):
+                    return (-len(_missing_story_lines(p, story_lines)), max((max(_timestamps(s), default=0.0) for s in p if s), default=0.0))
+                merged = max((merged, parsed_retry, parsed), key=score)
             parsed = merged
 
         if per_segment:
             who = _default_speaker(story)
             parsed = [_pin_lines(seg, lines, who) if seg else seg for seg, lines in zip(parsed, per_segment)]
+        else:  # a transcript's lines keep their real times; without one, spread bunched beats over the span
+            parsed = [_even_out_timestamps(seg, segment_length) for seg in parsed]
+            gone = _missing_story_lines(parsed, story_lines) if story_lines else []
+            if gone:  # both passes dropped them: code writes them in at their planned stamp
+                print(f"[LC Vision] Moviemaker: model left out {', '.join(repr(g) for g in gone)}; written in at the planned time.")
+                at, who = _line_times(story, segments, segment_length), _default_speaker(story)
+                for g in gone:
+                    i, t = at.get(g, (segments - 1, _beat_times(segment_length)[-1]))
+                    if parsed[i]:
+                        parsed[i] = _insert_line(parsed[i], t, who, g)
 
         # The model plans each segment on its own local 0.00-based clock (see rule 1
         # in _base_instructions) -- shift each one onto the global timeline here,

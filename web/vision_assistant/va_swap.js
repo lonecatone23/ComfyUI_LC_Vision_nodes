@@ -165,13 +165,6 @@ export const SWAPS = [
   // its "result" STRING output has no home, so it is only offered when that output is unwired
   { from: "LogicNot", to: "LCBooleanFlip", names: { bool: "boolean", not_bool: "boolean" } },
   { from: "SingleBooleanTrigger", to: "LCBooleanValue", names: { bool: "BOOLEAN" }, drop: ["bool"], set: (old) => ({ value: !!old.widgets?.find((w) => w.name === "bool")?.value }) },
-  {
-    from: "OneFloat", to: "LCSlider", names: { float_1: "*" }, drop: ["float_1"],
-    set: (old) => {
-      const v = Number(old.widgets?.find((w) => w.name === "float_1")?.value ?? 1);
-      return { value: v, min: Math.min(0, Math.floor(v)), max: Math.max(1, Math.ceil(Math.abs(v) * 2)), step: 0.01, decimals: 2 };
-    },
-  },
   { from: "StepsAndCfg", to: "LCSamplerConfigureSimple", names: { steps: "total_steps", STEPS: "total_steps", CFG: "cfg" } },
   // Mira canvas -> LC Size Pad Custom; Landscape swaps W/H. Advanced's Batch / HiRes outputs have no home (offered only when unwired)
   ...["CanvasCreatorBasic", "CanvasCreatorSimple", "CanvasCreatorAdvanced"].map((from) => ({
@@ -251,9 +244,7 @@ export const SWAPS = [
   { from: "DF_Text", to: "LCPositive", names: { Text: "positive", STRING: "positive" } },
   { from: "String", to: "LCPositive", names: { String: "positive", STRING: "positive" } },
   { from: "StringConstant", to: "LCPositive", names: { string: "positive", STRING: "positive" } },
-  // single numbers -> LC Slider (ComfyLiterals keep the number as text)
-  ...[["Float", "Number", "FLOAT", 2], ["Int", "Number", "INT", 0], ["FloatConstant", "value", "value", 2], ["INTConstant", "value", "value", 0], ["Cfg Literal", "float", "FLOAT", 2]]
-    .map(([from, widget, out, dec]) => ({ from, to: "LCSlider", names: { [out]: "*" }, drop: [widget], set: (old) => sliderFor(old.widgets?.find((w) => w.name === widget)?.value, dec) })),
+  // single number nodes (Int / Float) are never swapped for LC Slider (user rule)
   { from: "Seed Generator (Image Saver)", to: "LCSeed", names: { INT: "seed" }, drop: ["seed", "increment"],
     when: (old) => !Number(old.widgets?.find((w) => w.name === "increment")?.value),
     whyNot: "it adds an increment to the seed, which LC Seed doesn't",
@@ -349,13 +340,6 @@ export const SWAPS = [
     drop: ["clip_skip", "additional_hashes", "download_civitai_data", "easy_remix", "custom"],
   },
 ];
-
-// one number -> LC Slider settings (a range around the value)
-function sliderFor(raw, decimals) {
-  const v = Number(raw);
-  const x = Number.isFinite(v) ? (decimals ? v : Math.round(v)) : 0;
-  return { value: x, min: Math.min(0, Math.floor(x)), max: Math.max(decimals ? 1 : 100, Math.ceil(Math.abs(x) * 2)), step: decimals ? 0.01 : 1, decimals };
-}
 
 // PlagueKind's LoRA stack keeps its rows as JSON in the stack_data widget (and node.properties)
 function pkRows(node) {
@@ -460,6 +444,29 @@ function feedsNegative(node) {
   return neg && !pos;
 }
 
+// Only a prompt box becomes Prompt (user rule): its wires must reach a prompt (a text encoder, or a positive / negative /
+// prompt input) within a few steps. A text box used for file names, paths, labels etc. is never offered.
+const PROMPT_IN = /^(prompts?|positive|negative|pos|neg|positive_prompt|negative_prompt|text_g|text_l|t5xxl|clip_l)$/i;
+export function feedsPrompt(node) {
+  const graph = node.graph || app.graph;
+  const seen = new Set();
+  const walk = (n, depth) => {
+    if (!n || depth > 5 || seen.has(n.id)) return false;
+    seen.add(n.id);
+    for (const o of n.outputs || []) {
+      for (const id of o.links || []) {
+        const l = graph.links?.get?.(id) ?? graph.links?.[id];
+        const t = l && graph.getNodeById(l.target_id);
+        if (!t) continue;
+        if (PROMPT_IN.test(String(t.inputs?.[l.target_slot]?.name || "")) || /TextEncode/i.test(t.type)) return true;
+        if (walk(t, depth + 1)) return true;
+      }
+    }
+    return false;
+  };
+  return walk(node, 0);
+}
+
 /** The swap for this node: Prompt by default, LC Negative when the box feeds a negative prompt. */
 function swapFor(node, sw) {
   if (sw.to !== "LCPositive" || !feedsNegative(node)) return sw;
@@ -512,6 +519,7 @@ export function find() {
     for (const n of g._nodes || []) {
       const base = SWAPS.find((s) => s.from === n.type);
       if (!base) continue;
+      if (base.to === "LCPositive" && !feedsPrompt(n)) continue;
       const sw = swapFor(n, base);
       if (!registered(sw.to)) continue;
       const p = plan(n, sw);

@@ -635,7 +635,8 @@ export function checkBrokenNodes() {
     const swaps = types.map((t) => {
       const r = REPLACEMENTS[t] || {};
       const nat = (r.native || []).filter((x) => LiteGraph.registered_node_types?.[x]);
-      const lc = (r.lc || []).filter((x) => LiteGraph.registered_node_types?.[x]);
+      const lc = (r.lc || []).filter((x) => LiteGraph.registered_node_types?.[x]
+        && (x !== "LCPositive" || pk.types.get(t).some((n) => swap.feedsPrompt(n))));
       return { t, nat, lc, node: pk.types.get(t)[0] };
     }).filter((s) => s.nat.length || s.lc.length);
     const what = all.length === 1 ? "1 node" : `${all.length} nodes`;
