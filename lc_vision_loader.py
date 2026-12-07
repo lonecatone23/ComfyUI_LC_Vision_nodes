@@ -412,7 +412,8 @@ def _discover_vision_models() -> dict[str, tuple[str, str]]:
             for model_file in model_files:
                 mmproj_path = os.path.join(root, _matching_mmproj(root, model_file, mmproj_files))
                 display = model_file[:-5] if model_file.lower().endswith(".gguf") else model_file
-                found[display] = (os.path.join(root, model_file), mmproj_path)
+                # first LLM folder wins (ComfyUI / extra_model_paths.yaml order), like _models_without_mmproj()
+                found.setdefault(display, (os.path.join(root, model_file), mmproj_path))
 
     return found
 
