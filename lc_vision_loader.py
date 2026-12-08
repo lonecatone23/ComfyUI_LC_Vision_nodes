@@ -986,12 +986,18 @@ class LCVisionLoader:
             batch_max_tokens=batch_max_tokens,
             verbose=verbose,
         )
-        llm, chat_handler = build_llama(build_params)
-
-        print(
-            f"[LC Vision] Loaded '{model_name}' (arch={arch}, device={device_kind}, "
-            f"gpu_layers={effective_gpu_layers}, n_ctx={n_ctx}, n_batch/n_ubatch={n_batch})"
-        )
+        keep_loaded = keep_model_loaded is not False  # older saves put '' in this slot: they keep the model loaded, as before
+        # keep_model_loaded off: load on first use (ensure_loaded), not here. ComfyUI can run the Loader before the
+        # sampler, and the model would then sit in VRAM through the whole image run until a Vision node released it.
+        if keep_loaded:
+            llm, chat_handler = build_llama(build_params)
+            print(
+                f"[LC Vision] Loaded '{model_name}' (arch={arch}, device={device_kind}, "
+                f"gpu_layers={effective_gpu_layers}, n_ctx={n_ctx}, n_batch/n_ubatch={n_batch})"
+            )
+        else:
+            llm, chat_handler = None, None
+            print(f"[LC Vision] '{model_name}' ready (keep_model_loaded is off: it loads when a Vision node needs it).")
 
         handle = LCVisionModel(
             llm=llm,
@@ -1001,7 +1007,7 @@ class LCVisionLoader:
             is_qwen3_family=is_qwen3_family,
             n_ctx=int(n_ctx),
             build_params=build_params,
-            keep_loaded=keep_model_loaded is not False,  # older saves put '' in this slot: they keep the model loaded, as before
+            keep_loaded=keep_loaded,
         )
         if local_name:  # lets the node swap its 'Download:' entry for the file it now has
             return {"ui": {"lc_vision_model_name": [local_name]}, "result": (handle,)}
