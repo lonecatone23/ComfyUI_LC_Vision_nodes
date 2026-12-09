@@ -3,9 +3,6 @@
     "LCVision_Assistant_Enabled": {
       "tooltip": "在左侧边栏显示 Vision Assistant：快照、你的资料库、检查和聊天。关闭会移除该标签页并停止它的检查。"
     },
-    "LCVision_BatchSnapshot_Enabled": {
-      "tooltip": "运行开始前，检查运行次数、批量大小、种子模式、输出尺寸和放大。只有看起来像是失误时才会停下来询问：超过 16 张图、固定种子跑多次、对很多图做大倍数放大。"
-    },
     "LCVision_Chat_Model": {
       "tooltip": "Auto 会选择你的显卡装得下的最大模型，并且只在聊天时载入（最后一次回答一分钟后或你排队运行时卸载）：\n20 GB 以上显卡：8B Q8，16k 上下文，约 10 GB。还可以生成引导教程。\n16 GB：8B Q5，8k，约 7 GB。\n12 GB：4B Q8，8k，约 5 GB。\n8 GB：4B Q4，8k，约 3.5 GB。\n更小：CPU 聊天，显存不到 1 GB，每次回答 10 到 30 秒。\n检查、快照和已保存的教程从不占用显存。\nOff = 从不载入聊天模型。"
     },
