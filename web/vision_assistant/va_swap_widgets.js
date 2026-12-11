@@ -124,4 +124,12 @@ export const WIDGET_ORDER = {
   "Image Saver Save Video": ["filename_prefix", "format", "codec", "crf", "embed_workflow", "time_format"],
   "Image Saver Metadata": ["modelname", "positive", "negative", "width", "height", "seed_value", "steps", "cfg", "sampler_name",
     "scheduler_name", "denoise", "clip_skip", "additional_hashes", "download_civitai_data", "easy_remix", "custom"],
+  // BCNodes (0xBeycan), from its source 2026-12-11
+  BC_Seed: ["seed"],
+  BC_ShowText: [],
+  BC_ImageComparer: [],
+  BC_AnySwitch: [],
+  BC_PromptList: ["prepend_text", "multiline_text", "append_text", "start_index", "max_rows"],
+  BC_PowerLoraLoader: "*",
+  BC_KandinskyImageUpscale: ["model", "vae", "scale", "creativity", "overlap", "attention"],
 };

@@ -339,6 +339,25 @@ export const SWAPS = [
     names: { sampler_name: "sampler", scheduler_name: "scheduler", modelname: "models" },
     drop: ["clip_skip", "additional_hashes", "download_civitai_data", "easy_remix", "custom"],
   },
+  // BCNodes (0xBeycan), read from its source 2026-12-11. Seed: -1 is "random every run" in both
+  { from: "BC_Seed", to: "LCSeed", names: { seed: "base_seed", SEED: "seed" }, set: (old) => (Number(old.widgets?.find((w) => w.name === "seed")?.value) < 0 ? { base_seed: -1 } : {}) },
+  { from: "BC_ShowText", to: "LCShowText", names: { STRING: "text" } },
+  { from: "BC_ImageComparer", to: "LCBatchImageComparer", names: {} },
+  { from: "BC_AnySwitch", to: "LCAnySwitch", names: {}, set: (old) => ({ inputcount: Math.min(20, Math.max(2, ...(old.inputs || []).map((i) => (i.link != null ? Number(/^any_(\d+)$/.exec(i.name)?.[1]) || 0 : 0)))) }) },
+  { from: "BC_PromptList", to: "LCPromptList", names: {} },
+  // rows are {on, lora, strength} as rgthree's; MODEL only (no clip on BC's)
+  {
+    from: "BC_PowerLoraLoader", to: "LCLoraLoader", names: { MODEL: "model" },
+    set: (old) => ({ lora_rows: JSON.stringify((old.widgets || []).map((w) => w.value)
+      .filter((v) => v && typeof v === "object" && typeof v.lora === "string" && v.lora && v.lora !== "None")
+      .map((v) => ({ on: v.on !== false, lora: v.lora, strength: Number(v.strength ?? 1) }))) }),
+    after: (fresh) => fresh.onConfigure?.({}),
+  },
+  // same model, same official creativity table; LC picks its own model file and adds face protect
+  {
+    from: "BC_KandinskyImageUpscale", to: "LCKandinskyUpscale", names: {}, drop: ["model", "vae", "scale", "overlap", "attention"],
+    set: (old) => ({ upscale: { x1: "1x (clean up)", x2: "2x", x4: "4x" }[old.widgets?.find((w) => w.name === "scale")?.value] || "4x" }),
+  },
 ];
 
 // PlagueKind's LoRA stack keeps its rows as JSON in the stack_data widget (and node.properties)
@@ -377,7 +396,8 @@ function readable(node) {
   if (!order || wv == null) return node;
   let widgets;
   if (!Array.isArray(wv)) widgets = Object.entries(wv).map(([name, value]) => ({ name, value }));
-  else if (order === "*") widgets = wv.map((value, i) => ({ name: `#${i}`, value }));
+  // rows: the placeholder widgets hold them as JSON text, widgets_values still has the objects
+  else if (order === "*") widgets = (Array.isArray(node.widgets_values) ? node.widgets_values : wv).map((value, i) => ({ name: `#${i}`, value }));
   else {
     widgets = [];
     let i = 0;

@@ -1035,7 +1035,7 @@ const CONTROLNETS = /^(ControlNetApply|ControlNetApplyAdvanced|ControlNetApplySD
 function vaeKind(file) {
   const f = base(file).toLowerCase();
   if (!f) return "";
-  if (/flux2|flux\.2|klein/.test(f)) return "Flux 2";
+  if (/flux[ ._-]?2|klein/.test(f)) return "Flux 2"; // flux2-vae, flux_2_vae, flux.2, flux-2
   if (/qwen_image_2\.1|qwen21/.test(f)) return "Qwen-Image 2.1";
   if (/qwen_image_vae|qwen.?image.?vae|wan_?2\.1_vae/.test(f)) return "Qwen-Image";
   if (/sdxl|sd_xl|xl_vae|xlvae/.test(f)) return "SDXL";
