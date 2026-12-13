@@ -234,6 +234,16 @@
       },
       "seed": {
         "tooltip": "샘플링 seed."
+      },
+      "plan": {
+        "name": "plan",
+        "tooltip": "선택 사항: LC H3 Line Cuts의 plan(또는 LC Sound Pipe Out의 plan). 세그먼트가 그 컷을 따릅니다: part마다 세그먼트 하나, 각자의 길이로, 그 클립 자체의 시계로 타이밍됩니다."
+      }
+    },
+    "outputs": {
+      "20": {
+        "name": "segments_json",
+        "tooltip": "계획된 모든 세그먼트를 순서대로 담은 하나의 JSON 문자열 목록(빈 세그먼트는 제외)."
       }
     }
   },

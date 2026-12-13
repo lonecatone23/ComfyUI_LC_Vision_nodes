@@ -6,7 +6,7 @@ Custom nodes for [ComfyUI](https://github.com/comfyanonymous/ComfyUI) by [loneca
 - **CivitAI:** [lonecatone23](https://civitai.com/user/lonecatone23)
 - **Instagram:** [synth.studio.models](https://www.instagram.com/synth.studio.models/)
 - **Support:** [Buy me a ☕](https://ko-fi.com/lonecatone)
-- **Version:** 1.6.53 · **9 nodes** + the **Vision Assistant** sidebar
+- **Version:** 1.6.54 · **9 nodes** + the **Vision Assistant** sidebar
 
 > Local Qwen-VL vision tools built to survive a real ComfyUI session: model stays loaded, several references in one call, and it heals itself when the upstream backend's own decode bug fires.
 
@@ -243,6 +243,7 @@ Plans a video as N independently-generated segments in **one** LLM call, not N c
 - **`transcript`** (optional): plug in **LC Load Audio**'s transcript and every line lands in its segment word for word, at its real time. Pair it with a voice reference (REF2VA) so H3 speaks the lines in that voice. Unplug it when **LC H3 Audio Sync 🎤** is on: quoted lines plus Sync = silence.
     - Cut the clip in LC Load Audio and leave Audio Sync's `start_seconds` at 0, or the lines drift.
     - `end_pad_seconds` is ignored while it's plugged in.
+- **`plan`** (optional): plug in **LC H3 Line Cuts**' plan (or **LC Sound Pipe Out**'s). One segment per part, each its own length, so every line lands in the part that speaks it.
 
 ---
 

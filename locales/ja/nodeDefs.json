@@ -234,6 +234,16 @@
       },
       "seed": {
         "tooltip": "サンプリング seed。"
+      },
+      "plan": {
+        "name": "plan",
+        "tooltip": "任意：LC H3 Line Cuts の plan(または LC Sound Pipe Out の plan)。セグメントはそのカットに従います：part ごとに 1 セグメント、それぞれ独自の長さで、そのクリップ自身の時計で時間指定されます。"
+      }
+    },
+    "outputs": {
+      "20": {
+        "name": "segments_json",
+        "tooltip": "計画されたすべてのセグメントを、順番どおりの文字列の JSON リスト 1 つにまとめたもの(空のセグメントは除外)。"
       }
     }
   },

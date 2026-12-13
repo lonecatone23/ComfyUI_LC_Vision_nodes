@@ -234,6 +234,16 @@
       },
       "seed": {
         "tooltip": "采样 seed。"
+      },
+      "plan": {
+        "name": "plan",
+        "tooltip": "可选：LC H3 Line Cuts 的 plan(或 LC Sound Pipe Out 的 plan)。片段跟随它的剪切点：每个 part 一个片段，各自的长度，按该片段自己的时钟计时。"
+      }
+    },
+    "outputs": {
+      "20": {
+        "name": "segments_json",
+        "tooltip": "所有规划好的片段，作为一个按顺序排列的 JSON 字符串列表(空片段不计入)。"
       }
     }
   },

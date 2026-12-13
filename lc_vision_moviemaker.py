@@ -77,10 +77,22 @@ def _beat_times(span: float) -> list[float]:
     return [last * k / (n - 1) for k in range(n)]
 
 
-def _base_instructions(segments: int, total_length: float, segment_length: float, reference_count: int, has_video: bool = False) -> str:
+def _base_instructions(segments: int, total_length: float, segment_length: float, reference_count: int, has_video: bool = False,
+                       lengths: list[float] | None = None) -> str:
+    """lengths: a Line Cuts plan gives every segment its own length; None = all segments segment_length long."""
+    if lengths:
+        each = "; ".join(f"segment {i} is {s:.2f} seconds long" for i, s in enumerate(lengths, start=1))
+        intro = f"{segments} separate segments of uneven length ({each})"
+        span = "span (its own length, listed above)"
+        full_span = "span"
+        grid = "; ".join(f"segment {i} ({s:.2f} seconds long): {_beat_grid(s)} seconds" for i, s in enumerate(lengths, start=1))
+    else:
+        intro = f"{segments} separate {segment_length:g}-second segments"
+        span = f"{segment_length:.2f}-second span"
+        full_span = f"{segment_length:.2f}-second span"
+        grid = f"{_beat_grid(segment_length)} seconds"
     text = (
-        f"You are planning a {total_length:g}-second video as {segments} separate "
-        f"{segment_length:g}-second segments -- {segments} SEPARATE generation calls to a "
+        f"You are planning a {total_length:g}-second video as {intro} -- {segments} SEPARATE generation calls to a "
         f"downstream video renderer that has NO memory of any other segment, later stitched "
         f"together into ONE continuous, unedited shot (not a series of cuts). Four rules follow "
         f"directly from that, and they are different rules, do not blur them together:\n"
@@ -89,7 +101,7 @@ def _base_instructions(segments: int, total_length: float, segment_length: float
         f"together afterward handles the real global timing on its own. Do NOT try to calculate "
         f"or write running/global timestamps, and do not mention segment numbers, stitching, or "
         f"how the timing works anywhere in the text -- just describe your own "
-        f"{segment_length:.2f}-second span as its own self-contained clip starting at 0.00, "
+        f"{span} as its own self-contained clip starting at 0.00, "
         f"exactly as if it were the only video you were asked to plan.\n"
         f"2) PEOPLE REPEAT: every segment's prompt must independently restate the full visual "
         f"description (appearance, clothing) of everyone on screen in it, since the renderer "
@@ -110,7 +122,7 @@ def _base_instructions(segments: int, total_length: float, segment_length: float
         f"embrace, an arrival), do not have it happen again from scratch in a later segment as if "
         f"for the first time -- move past it to what comes next.\n\n"
         f"Each segment should include several distinct beats spread across close to its own "
-        f"full {segment_length:.2f}-second span -- do not stop after only one or two sentences. "
+        f"full {full_span} -- do not stop after only one or two sentences. "
         f"Do NOT treat the segment's main action (e.g. a kiss, an arrival) as the end of the "
         f"segment -- once it happens, keep going: add what happens immediately after it "
         f"(reactions, small movements, repositioning) so the segment keeps filling time instead "
@@ -119,7 +131,7 @@ def _base_instructions(segments: int, total_length: float, segment_length: float
         f"below; a shorter, cleaner segment beats a longer one that confuses the renderer's "
         f"mouth movement. That never means ending early: every line and action the story gives "
         f"still happens, in story order, across the whole span. Use these timestamps for the beats, in order, "
-        f"one beat each: {_beat_grid(segment_length)} seconds. Every one of them is used, the last one "
+        f"one beat each: {grid}. Every one of them is used, the last one "
         f"included, so the segment fills its whole span. Actions that happen at the same moment share one "
         f"stamp.\n\n"
         f"If the story includes a specific spoken line (quoted dialogue), treat it as a single, "
@@ -208,7 +220,47 @@ def _lines_by_segment(lines: list[dict], segments: int, segment_length: float) -
     return out
 
 
-def _dialogue_instructions(per_segment: list[list[dict]]) -> str:
+def _parse_plan(text: str) -> dict | None:
+    """LC H3 Line Cuts' plan JSON -> {fps, lead_in, overlap_s, parts: [{start, end, seconds}]}; None when it isn't one.
+    start/end are seconds on the recording clock (transcript time + lead_in); seconds = the NEW video in that clip."""
+    try:
+        data = json.loads(text)
+        fps = float(data.get("fps") or 24.0)
+        lead_in = float(data.get("lead_in") or 0.0)
+        overlap_frames = float(data.get("overlap_frames") or 0.0)
+        parts = []
+        for p in data.get("parts") or []:
+            seconds = float(p["seconds"])
+            if seconds > 0:
+                parts.append({"start": float(p.get("start") or 0.0), "end": float(p.get("end") or 0.0), "seconds": seconds})
+    except Exception as exc:
+        print(f"[LC Vision] Moviemaker: plan is not a Line Cuts plan ({exc}); ignoring it.")
+        return None
+    if not parts or fps <= 0:
+        print("[LC Vision] Moviemaker: plan has no parts; ignoring it.")
+        return None
+    if len(parts) > MAX_SEGMENTS:
+        print(f"[LC Vision] Moviemaker: plan has {len(parts)} parts; only the first {MAX_SEGMENTS} are planned.")
+        parts = parts[:MAX_SEGMENTS]
+    return {"fps": fps, "lead_in": lead_in, "overlap_s": overlap_frames / fps, "parts": parts}
+
+
+def _lines_by_plan(lines: list[dict], plan: dict) -> list[list[dict]]:
+    """Each line (+lead_in) goes to the part whose [start, end) holds its start (the last part when past the end),
+    timed on that part's NEW-video clock (t - start). The Extend opening is added at the very end, with the shift."""
+    parts, lead = plan["parts"], plan["lead_in"]
+    out: list[list[dict]] = [[] for _ in parts]
+    for ln in lines:
+        t = ln["start"] + lead
+        i = next((k for k, p in enumerate(parts) if p["start"] <= t < p["end"]), None)
+        if i is None:
+            i = 0 if t < parts[0]["start"] else len(parts) - 1
+        s = parts[i]["start"]
+        out[i].append(dict(ln, start=max(0.0, t - s), end=max(0.0, ln["end"] + lead - s)))
+    return out
+
+
+def _dialogue_instructions(per_segment: list[list[dict]], lengths: list[float] | None = None) -> str:
     text = (
         "SPOKEN LINES ARE FIXED: a real recording plays under this video. Its lines and their times are listed below "
         "for each segment. Do NOT write the spoken words yourself. Where a line is spoken, write its marker as a "
@@ -219,7 +271,7 @@ def _dialogue_instructions(per_segment: list[list[dict]]) -> str:
         "lines has nobody speaking.\n"
     )
     for i, lines in enumerate(per_segment, start=1):
-        text += f"Segment {i}:\n"
+        text += f"Segment {i} ({lengths[i - 1]:.2f} seconds long):\n" if lengths else f"Segment {i}:\n"
         if not lines:
             text += "  (no lines: nobody speaks)\n"
         for n, ln in enumerate(lines, start=1):
@@ -257,23 +309,24 @@ def _story_sentences(story: str) -> list[str]:
     return out
 
 
-def _story_beats(story: str, segments: int, segment_length: float) -> list[tuple[int, float, str]]:
+def _story_beats(story: str, segments: int, segment_length: float, lengths: list[float] | None = None) -> list[tuple[int, float, str]]:
     """Every story sentence gets a beat stamp, in order, spread over all the stamps of all segments.
-    -> [(segment index, local seconds, sentence)]. Several sentences share a stamp when there are more of them."""
-    times = _beat_times(segment_length)
-    n, sents = len(times), _story_sentences(story)
-    total, k = n * segments, len(sents)
+    -> [(segment index, local seconds, sentence)]. Several sentences share a stamp when there are more of them.
+    lengths: each segment's own length (a Line Cuts plan); None = all segment_length."""
+    slots = [(s, t) for s in range(segments) for t in _beat_times(lengths[s] if lengths else segment_length)]
+    sents = _story_sentences(story)
+    total, k = len(slots), len(sents)
     out = []
     for i, sentence in enumerate(sents):
         g = (i * total) // k if k >= total else (round(i * (total - 1) / (k - 1)) if k > 1 else 0)
-        out.append((g // n, times[g % n], sentence))
+        out.append((slots[g][0], slots[g][1], sentence))
     return out
 
 
-def _story_plan(story: str, lines: list[str], segments: int, segment_length: float) -> str:
+def _story_plan(story: str, lines: list[str], segments: int, segment_length: float, lengths: list[float] | None = None) -> str:
     """The story itself, beat by beat, on the stamps. Qwen3-VL 4B / 8B with a picture otherwise describe the picture
     and drop the story: camera moves vanished, lines went missing or came first-line-only (12-06 tests)."""
-    beats = _story_beats(story, segments, segment_length)
+    beats = _story_beats(story, segments, segment_length, lengths)
     if len(beats) < 2 and not lines:
         return ""
     text = ("STORY PLAN, follow it beat by beat: each beat happens at its stamp. Write each one out as a full "
@@ -285,10 +338,10 @@ def _story_plan(story: str, lines: list[str], segments: int, segment_length: flo
     return text + "Stamps with no beat get only small motion. Never end the scene before the last beat.\n\n"
 
 
-def _line_times(story: str, segments: int, segment_length: float) -> dict[str, tuple[int, float]]:
+def _line_times(story: str, segments: int, segment_length: float, lengths: list[float] | None = None) -> dict[str, tuple[int, float]]:
     """Where each quoted line sits in the plan: line -> (segment index, local seconds)."""
     out = {}
-    for seg, t, sentence in _story_beats(story, segments, segment_length):
+    for seg, t, sentence in _story_beats(story, segments, segment_length, lengths):
         for q in _QUOTED_RE.findall(sentence):
             out.setdefault(q[1:-1].strip(), (seg, t))
     return out
@@ -512,15 +565,18 @@ def _even_out_timestamps(text: str, span: float) -> str:
     return out
 
 
-def _segment_issues(parsed: list[str], segment_length: float) -> list[str]:
+def _segment_issues(parsed: list[str], segment_length: float, lengths: list[float] | None = None) -> list[str]:
     """Catch cases the model itself gets wrong: stopping early, repeating one
     segment's action into the next instead of advancing the story, or
     leaking meta-commentary about the segmenting/timing scheme into the
     actual prompt text. Timestamps here are still each segment's own local
-    clock (0.00-based) -- the global shift happens after this check."""
+    clock (0.00-based) -- the global shift happens after this check.
+    lengths: each segment's own length (a Line Cuts plan); None = all segment_length."""
     issues: list[str] = []
-    min_coverage = segment_length * 0.5
     for i, seg in enumerate(parsed, start=1):
+        if lengths:
+            segment_length = lengths[i - 1]
+        min_coverage = segment_length * 0.5
         if not seg:
             issues.append(f"segment {i} is missing")
             continue
@@ -596,11 +652,16 @@ class LCVisionMoviemaker:
                 # a widget, not forceInput: socket-only inputs are listed before story, and a bypassed Moviemaker passes
                 # the first STRING input on, which put the raw transcript in the prompt (Ver 10, 2026-12-01)
                 "transcript": ("STRING", {"multiline": False, "default": "", "tooltip":"Timed lines from LC Load Audio's transcript (or LC Dialogue / LC Transcribe). Each line lands in its segment word for word at its real time. Pair it with a voice reference (REF2VA) so H3 speaks the lines in that voice. Unplug it when LC H3 Audio Sync is on: quoted lines plus Sync = silence. end_pad_seconds is ignored while this is plugged in."}),
+                "plan": ("STRING", {"forceInput": True, "tooltip": "Optional: LC H3 Line Cuts' plan (or LC Sound Pipe Out's plan). Segments follow its cuts: one segment per part, each its own length, timed on that clip's own clock."}),
             },
         }
 
-    RETURN_TYPES = tuple(["STRING"] * MAX_SEGMENTS)
-    RETURN_NAMES = tuple(f"segment_{i}" for i in range(1, MAX_SEGMENTS + 1))
+    # segments_json is the LAST output. The JS keeps it last in node.outputs while it trims the segment_N sockets, so
+    # in the UI it sits at slot `segments` (not MAX_SEGMENTS): _run returns it at both places.
+    RETURN_TYPES = tuple(["STRING"] * (MAX_SEGMENTS + 1))
+    RETURN_NAMES = tuple(f"segment_{i}" for i in range(1, MAX_SEGMENTS + 1)) + ("segments_json",)
+    OUTPUT_TOOLTIPS = tuple([""] * MAX_SEGMENTS) + (
+        "Every planned segment as one JSON list of strings, in order (empty segments left out).",)
     FUNCTION = "run"
     CATEGORY = "LC Vision"
     DESCRIPTION = (
@@ -638,6 +699,7 @@ class LCVisionMoviemaker:
         repetition_penalty: float = 1.1,
         seed: int = 0,
         transcript: str = "",
+        plan: str = "",
     ) -> tuple:
         if vision_model is None or (getattr(vision_model, "llm", None) is None
                                     and getattr(vision_model, "build_params", None) is None):
@@ -669,6 +731,11 @@ class LCVisionMoviemaker:
                 print(f"[LC Vision] Warning: preset '{preset}' expects reference image(s), but none were connected.")
 
         segments = max(1, min(MAX_SEGMENTS, int(segments)))
+        ui_segments = segments  # how many segment_N sockets the UI shows: segments_json sits right after them
+        cuts = _parse_plan(plan) if plan and plan.strip() else None
+        lengths = [p["seconds"] for p in cuts["parts"]] if cuts else None
+        if cuts:
+            segments = len(lengths)
         # LLMs consistently undershoot a stated duration -- rather than describe the
         # real length_seconds and hope the model's own pacing lands on it, plan
         # against a slightly shorter number so its natural undershoot lands close
@@ -680,16 +747,21 @@ class LCVisionMoviemaker:
         if transcript and transcript.strip() and not lines:
             print("[LC Vision] Moviemaker: transcript plugged in but no timed lines found ('0:01.20 - 0:03.40  text'); ignoring it.")
         # A real recording sets the clock: no end pad, or the lines would drift off the track.
-        planned_length = float(length_seconds) if lines else max(1.0, length_seconds - max(0.0, end_pad_seconds))
-        segment_length = planned_length / segments
-        per_segment = _lines_by_segment(lines, segments, segment_length) if lines else []
+        if cuts:  # a Line Cuts plan sets every length, and a recording sets the clock: no end pad
+            planned_length = sum(lengths)
+            segment_length = planned_length / segments
+            per_segment = _lines_by_plan(lines, cuts) if lines else []
+        else:
+            planned_length = float(length_seconds) if lines else max(1.0, length_seconds - max(0.0, end_pad_seconds))
+            segment_length = planned_length / segments
+            per_segment = _lines_by_segment(lines, segments, segment_length) if lines else []
 
-        system_prompt = _base_instructions(segments, planned_length, segment_length, reference_count, has_video)
+        system_prompt = _base_instructions(segments, planned_length, segment_length, reference_count, has_video, lengths)
         story_lines = [] if per_segment else _story_lines(story)
         if per_segment:
-            system_prompt += _dialogue_instructions(per_segment)
+            system_prompt += _dialogue_instructions(per_segment, lengths)
         else:
-            system_prompt += _story_plan(story, story_lines, segments, segment_length)
+            system_prompt += _story_plan(story, story_lines, segments, segment_length, lengths)
         system_prompt += "\n\n" + preset_system_text
 
         content: list[dict] = [{"type": "text", "text": story.strip() or "Plan a scene."}]
@@ -739,7 +811,7 @@ class LCVisionMoviemaker:
         raw = _call(system_prompt, effective_content, temperature, seed)
         parsed = _parse_segments(raw, segments)
 
-        issues = _segment_issues(parsed, segment_length)
+        issues = _segment_issues(parsed, segment_length, lengths)
         if per_segment:
             issues += _missing_lines(parsed, per_segment)
         gone = _missing_story_lines(parsed, story_lines) if story_lines else []
@@ -773,23 +845,38 @@ class LCVisionMoviemaker:
             who = _default_speaker(story)
             parsed = [_pin_lines(seg, lines, who) if seg else seg for seg, lines in zip(parsed, per_segment)]
         else:  # a transcript's lines keep their real times; without one, spread bunched beats over the span
-            parsed = [_even_out_timestamps(seg, segment_length) for seg in parsed]
+            parsed = [_even_out_timestamps(seg, lengths[i] if lengths else segment_length) for i, seg in enumerate(parsed)]
             gone = _missing_story_lines(parsed, story_lines) if story_lines else []
             if gone:  # both passes dropped them: code writes them in at their planned stamp
                 print(f"[LC Vision] Moviemaker: model left out {', '.join(repr(g) for g in gone)}; written in at the planned time.")
-                at, who = _line_times(story, segments, segment_length), _default_speaker(story)
+                at, who = _line_times(story, segments, segment_length, lengths), _default_speaker(story)
                 for g in gone:
-                    i, t = at.get(g, (segments - 1, _beat_times(segment_length)[-1]))
+                    i, t = at.get(g, (segments - 1, _beat_times(lengths[-1] if lengths else segment_length)[-1]))
                     if parsed[i]:
                         parsed[i] = _insert_line(parsed[i], t, who, g)
 
-        # The model plans each segment on its own local 0.00-based clock (see rule 1
-        # in _base_instructions) -- shift each one onto the global timeline here,
-        # deterministically, rather than asking the model to track running totals.
-        parsed = [_shift_timestamps(seg, segment_length * i) for i, seg in enumerate(parsed)]
+        if cuts:
+            # Line Cuts: every part is its own clip. Part 1 starts at 0; parts 2+ are H3 Extend clips whose clock
+            # carries overlap_frames of the previous clip before the new video starts.
+            parsed = [seg if i == 0 else _shift_timestamps(seg, cuts["overlap_s"]) for i, seg in enumerate(parsed)]
+            segments_json = json.dumps([s for s in parsed if s], ensure_ascii=False)
+        else:
+            # The model plans each segment on its own local 0.00-based clock (see rule 1
+            # in _base_instructions) -- shift each one onto the global timeline here,
+            # deterministically, rather than asking the model to track running totals.
+            parsed = [_shift_timestamps(seg, segment_length * i) for i, seg in enumerate(parsed)]
+            kept = list(parsed)
+            while kept and not kept[-1]:
+                kept.pop()
+            segments_json = json.dumps(kept, ensure_ascii=False)
 
         padded = list(parsed) + [""] * (MAX_SEGMENTS - len(parsed))
-        return tuple(padded[:MAX_SEGMENTS])
+        out = padded[:MAX_SEGMENTS] + [segments_json]
+        # The UI shows only segment_1..segment_<segments widget> and then segments_json, so the socket ComfyUI asks
+        # for is slot ui_segments. Any segment past it has no socket in the UI (segments_json carries them all).
+        if ui_segments < MAX_SEGMENTS:
+            out[ui_segments] = segments_json
+        return tuple(out)
 
 
 NODE_CLASS_MAPPINGS = {
