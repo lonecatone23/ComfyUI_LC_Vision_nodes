@@ -353,12 +353,18 @@ def save_pictures(images: list, jobs: list) -> tuple:
             continue
         j = json.loads(job) if isinstance(job, str) else job
         project, kind, name = j["project"], j["kind"], j["name"]
+        if kind not in ROLE:  # face / place / anchor only
+            raise ValueError(f"LC Vision Storyboard: unknown picture kind '{kind}'.")
         sub = os.path.join("lc_h3_refs", _safe(project))
-        os.makedirs(os.path.join(_input_dir(), sub), exist_ok=True)
+        folder = os.path.realpath(os.path.join(_input_dir(), sub))
         fname = f"sb_{kind}_{_safe(name)}.png"
+        dst = os.path.realpath(os.path.join(folder, fname))
+        if os.path.dirname(dst) != folder:
+            raise ValueError(f"LC Vision Storyboard: refused to save outside input/{sub}.")
+        os.makedirs(folder, exist_ok=True)
         arr = (img[0].clamp(0, 1).cpu().numpy() * 255).astype(np.uint8)
         from PIL import Image
-        Image.fromarray(arr).save(os.path.join(_input_dir(), sub, fname))
+        Image.fromarray(arr).save(dst)
         tiles.append(arr)
         d = project_data(project)
         cast = {c.get("name", "").strip(): c for c in ((d.get("shot_list") or {}).get("cast") or [])}
