@@ -6,7 +6,7 @@ Custom nodes for [ComfyUI](https://github.com/comfyanonymous/ComfyUI) by [loneca
 - **CivitAI:** [lonecatone23](https://civitai.com/user/lonecatone23)
 - **Instagram:** [synth.studio.models](https://www.instagram.com/synth.studio.models/)
 - **Support:** [Buy me a ☕](https://ko-fi.com/lonecatone)
-- **Version:** 1.6.54 · **9 nodes** + the **Vision Assistant** sidebar
+- **Version:** 1.6.56 · **9 nodes** + the **Vision Assistant** sidebar
 
 > Local Qwen-VL vision tools built to survive a real ComfyUI session: model stays loaded, several references in one call, and it heals itself when the upstream backend's own decode bug fires.
 
@@ -235,6 +235,10 @@ Plans a video as N independently-generated segments in **one** LLM call, not N c
 - **One call, whole plan.** Story, `length_seconds`, `segments`, and preset all go in together. The model writes every segment in one response using a delimiter this node controls, so segment 2 can explicitly continue where segment 1 left off.
 - **Output sockets grow with `segments`.** Same autogrow idea as LC Batch Image. Add another wire and the count raises automatically.
 - **Presets cover 3 MiniMax H3 modes:** T2V, R2VA, FL2VA, each with an NSFW variant. 💡 They are a starting point. Refine them in `lc_vision_moviemaker_presets.json` or with `Custom`.
+- **Character Replace and Motion Transfer presets:** one prompt from `reference_image_1` (the person) and `reference_video` (the clip). Write one plain sentence ("Replace the woman holding the glass with the person in the picture").
+    - **Character Replace** (Ref2VA): swaps one person and locks the shots, camera, moves, voice and everyone else.
+    - **Motion Transfer** (FL2VA): the picture is the first frame and the moves come from the clip.
+    - Each video frame is sent with its time, so the shot count and cut times come out right. `segments` and the story timing rules are skipped for these two.
 - **`end_pad_seconds`** (0.5): LLMs undershoot a stated length, so this much is shaved off before the model sees it. Raise it if segments still stop early.
 - **`Custom` preset**, same pattern as Prompt Enhancer. The structural rules (clock, continuity, reference handling, timing) still apply underneath it, only the creative wording gets swapped.
 - **Four reference images plus one reference video.** `reference_image_1..4` write back as `<Picture N>` tied to `[Shot N]`. `reference_video` labels as `<Target Video>` and feeds motion/style continuity rather than needing the same per-reference description treatment as a still.
