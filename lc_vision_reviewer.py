@@ -13,8 +13,8 @@ from __future__ import annotations
 import re
 
 from .lc_vision_caption import _image_input_to_base64_list, _sample_indices
-from .lc_vision_generate import generate_with_recovery, release
-from .lc_vision_loader import LCVisionModel, MODEL_TYPE, strip_thinking
+from .lc_vision_generate import answer, release
+from .lc_vision_loader import LCVisionModel, MODEL_TYPE
 
 NODE_ID = "LCVisionReviewer"
 NODE_DISPLAY_NAME = "LC Vision Reviewer 🕵️ (BETA)"
@@ -138,11 +138,11 @@ class LCVisionReviewer:
                       [{"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b}"}} for b in group]
             if getattr(vision_model, "is_qwen3_family", False):
                 content = [{"type": "text", "text": "/no_think"}] + content
-            resp = generate_with_recovery(vision_model, messages=[{"role": "system", "content": SYSTEM},
-                                                                  {"role": "user", "content": content}],
-                                          max_tokens=16 + 8 * len(qs), temperature=0.0, top_p=1.0, repeat_penalty=1.0,
-                                          seed=0)  # temperature 0 = always the likeliest answer: no seed to choose
-            raw = strip_thinking(((resp or {}).get("choices") or [{}])[0].get("message", {}).get("content", "") or "")
+            # a check it couldn't read (cut off, or lost to reasoning) is asked once more; a clear yes or no never is
+            raw, _ = answer(vision_model, "Reviewer", required=False, usable=lambda t: None not in _answers(t, len(qs)),
+                            messages=[{"role": "system", "content": SYSTEM}, {"role": "user", "content": content}],
+                            max_tokens=16 + 8 * len(qs), temperature=0.0, top_p=1.0, repeat_penalty=1.0,
+                            seed=0)  # temperature 0 = always the likeliest answer: no seed to choose
             ans = _answers(raw, len(qs))
             tag = "" if len(groups) == 1 else f"image {gi + 1}: "
             for (name, _), a in zip(qs, ans):

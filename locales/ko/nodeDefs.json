@@ -238,6 +238,9 @@
       "plan": {
         "name": "plan",
         "tooltip": "선택 사항: LC H3 Line Cuts의 plan(또는 LC Sound Pipe Out의 plan). 세그먼트가 그 컷을 따릅니다: part마다 세그먼트 하나, 각자의 길이로, 그 클립 자체의 시계로 타이밍됩니다."
+      },
+      "transcript": {
+        "tooltip": "LC Load Audio의 transcript(또는 LC Dialogue / LC Transcribe)에서 온 시간 정보가 있는 대사. 각 대사가 실제 시간에 맞춰 해당 세그먼트에 그대로 들어갑니다. 음성 참조(REF2VA)와 함께 쓰면 H3가 그 목소리로 대사를 말합니다. LC H3 Audio Sync가 켜져 있으면 연결을 빼세요: 따옴표 대사와 Sync를 함께 쓰면 무음이 됩니다. 연결된 동안 end_pad_seconds는 무시됩니다."
       }
     },
     "outputs": {

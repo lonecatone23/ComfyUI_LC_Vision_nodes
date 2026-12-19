@@ -238,6 +238,9 @@
       "plan": {
         "name": "plan",
         "tooltip": "可选：LC H3 Line Cuts 的 plan(或 LC Sound Pipe Out 的 plan)。片段跟随它的剪切点：每个 part 一个片段，各自的长度，按该片段自己的时钟计时。"
+      },
+      "transcript": {
+        "tooltip": "来自 LC Load Audio 的 transcript（或 LC Dialogue / LC Transcribe）的带时间台词。每句台词都按真实时间逐字放入对应的片段。搭配声音参考（REF2VA），H3 就会用那个声音说台词。LC H3 Audio Sync 开启时请断开：带引号的台词加 Sync = 无声。接入时忽略 end_pad_seconds。"
       }
     },
     "outputs": {

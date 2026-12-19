@@ -1,6 +1,6 @@
 # LC Vision node inventory
 
-Registered class IDs (12):
+Registered class IDs (15):
 
 - `LCVisionLoader`: LC Vision Loader 🔬
 - `LCVisionCaption`: LC Vision Caption 📝
@@ -8,6 +8,9 @@ Registered class IDs (12):
 - `LCVisionPromptEnhancer`: LC Vision Prompt Enhancer 📝
 - `LCVisionDanbooruCaption`: LC Vision Danbooru Caption 🏷️
 - `LCVisionMoviemaker`: LC Vision Moviemaker 🎥
+- `LCVisionPromptBatch`: LC Vision Smart Prompt Batch 🎓
+- `LCVisionImageWithPrompt`: LC Image with Prompt 🖼️
+- `LCVisionFilter`: LC Vision Filter 🧹
 - `LCVisionDirector`: LC Vision Showrunner (BETA) 🎬
 - `LCVisionShotList`: LC Vision Shot List (BETA) 📋
 - `LCVisionStoryboardBuilder`: LC Vision Storyboard Builder (BETA) 🎞️

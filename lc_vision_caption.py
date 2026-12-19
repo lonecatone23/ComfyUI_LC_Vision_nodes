@@ -22,8 +22,8 @@ import numpy as np
 from PIL import Image
 
 from .lc_vision_filter import filter_note, vision_filter
-from .lc_vision_generate import budget_line, generate_with_recovery, release, trim_to_sentence
-from .lc_vision_loader import LCVisionModel, MODEL_TYPE, strip_thinking
+from .lc_vision_generate import answer, budget_line, release, trim_to_sentence
+from .lc_vision_loader import LCVisionModel, MODEL_TYPE
 from .lc_vision_styles import STYLE_TAG_OPTIONS, apply_style_tag_to_content
 
 NODE_ID = "LCVisionCaption"
@@ -189,8 +189,8 @@ class LCVisionCaption:
             {"role": "user", "content": effective_user_content},
         ]
 
-        response = generate_with_recovery(
-            vision_model,
+        text, response = answer(
+            vision_model, "Caption",
             messages=messages,
             max_tokens=max_tokens,
             temperature=temperature,
@@ -199,10 +199,6 @@ class LCVisionCaption:
             seed=seed,
         )
 
-        if not response or "choices" not in response or not response["choices"]:
-            raise RuntimeError("[LC Vision] Model returned an empty response.")
-
-        text = strip_thinking(response["choices"][0].get("message", {}).get("content", "") or "")
         return (trim_to_sentence(text, response),)
 
 

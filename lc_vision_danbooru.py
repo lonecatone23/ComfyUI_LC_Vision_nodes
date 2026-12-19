@@ -18,8 +18,8 @@ import re
 from pathlib import Path
 
 from .lc_vision_caption import _image_input_to_base64_list
-from .lc_vision_generate import generate_with_recovery, release
-from .lc_vision_loader import LCVisionModel, MODEL_TYPE, strip_thinking
+from .lc_vision_generate import answer, release
+from .lc_vision_loader import LCVisionModel, MODEL_TYPE
 from .lc_vision_styles import STYLE_TAG_OPTIONS, apply_style_tag_to_content
 
 NODE_ID = "LCVisionDanbooruCaption"
@@ -333,11 +333,9 @@ class LCVisionDanbooruCaption:
                                    "in that description that is visible, plus anything it missed."}]
             messages = [{"role": "system", "content": ROLE[mode] + " " + fmt + ENDING},
                         {"role": "user", "content": user}]
-            response = generate_with_recovery(vision_model, messages=messages, max_tokens=tokens, temperature=temperature,
-                                              top_p=TOP_P, repeat_penalty=REPEAT, seed=seed)
-            if not response or not response.get("choices"):
-                raise RuntimeError("[LC Vision] Model returned an empty response.")
-            return _clean(strip_thinking(response["choices"][0].get("message", {}).get("content", "")), kind)
+            text, _ = answer(vision_model, "Danbooru Caption", required=False, messages=messages, max_tokens=tokens,
+                             temperature=temperature, top_p=TOP_P, repeat_penalty=REPEAT, seed=seed)
+            return _clean(text, kind)
 
         n = max(16, int(max_tokens))
         if output == "prompt gen mixed":
@@ -352,6 +350,9 @@ class LCVisionDanbooruCaption:
             sentence = ""
         else:
             tags, sentence = ask(output, n)
+        if not tags and not sentence:
+            raise RuntimeError(f"[LC Vision] Danbooru Caption got no answer from {vision_model.model_name}. Raise max_tokens, or "
+                               "pick another model on LC Vision Loader (Qwen3-VL answers without reasoning first).")
         if tags:
             tags = _standard_tags(tags, sentence or "")
 

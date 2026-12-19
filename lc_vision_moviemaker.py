@@ -35,8 +35,8 @@ import re
 from pathlib import Path
 
 from .lc_vision_caption import _image_input_to_base64_list, _sample_indices
-from .lc_vision_generate import generate_with_recovery, release
-from .lc_vision_loader import LCVisionModel, MODEL_TYPE, strip_thinking
+from .lc_vision_generate import answer, release
+from .lc_vision_loader import LCVisionModel, MODEL_TYPE
 from .lc_vision_styles import STYLE_TAG_OPTIONS, apply_style_tag_to_content
 
 NODE_ID = "LCVisionMoviemaker"
@@ -696,14 +696,11 @@ class LCVisionMoviemaker:
             content.append({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{frames[i]}"}})
         if getattr(vision_model, "is_qwen3_family", False):
             content = [{"type": "text", "text": "/no_think"}] + content
-        response = generate_with_recovery(
-            vision_model,
+        text, _ = answer(
+            vision_model, "Moviemaker",
             messages=[{"role": "system", "content": rules}, {"role": "user", "content": content}],
             max_tokens=max_tokens, temperature=temperature, top_p=top_p, repeat_penalty=repetition_penalty, seed=seed,
         )
-        if not response or "choices" not in response or not response["choices"]:
-            raise RuntimeError("[LC Vision] Model returned an empty response.")
-        text = strip_thinking(response["choices"][0].get("message", {}).get("content", "") or "").strip()
         segments = max(1, min(MAX_SEGMENTS, int(segments)))
         out = [text] + [""] * (MAX_SEGMENTS - 1) + [json.dumps([text], ensure_ascii=False)]
         if segments < MAX_SEGMENTS:
@@ -828,9 +825,9 @@ class LCVisionMoviemaker:
         if getattr(vision_model, "is_qwen3_family", False):
             effective_content = [{"type": "text", "text": "/no_think"}] + content
 
-        def _call(sys_prompt, user_content, temp, seed_val):
-            response = generate_with_recovery(
-                vision_model,
+        def _call(sys_prompt, user_content, temp, seed_val, required=True):
+            return answer(
+                vision_model, "Moviemaker", required,
                 messages=[
                     {"role": "system", "content": sys_prompt},
                     {"role": "user", "content": user_content},
@@ -842,10 +839,7 @@ class LCVisionMoviemaker:
                 seed=seed_val,
                 # small models keep writing segments nobody asked for until max_tokens runs out
                 stop=[f"###SEGMENT_{segments + 1}###"],
-            )
-            if not response or "choices" not in response or not response["choices"]:
-                raise RuntimeError("[LC Vision] Model returned an empty response.")
-            return strip_thinking(response["choices"][0].get("message", {}).get("content", "") or "")
+            )[0]
 
         raw = _call(system_prompt, effective_content, temperature, seed)
         parsed = _parse_segments(raw, segments)
@@ -865,7 +859,8 @@ class LCVisionMoviemaker:
                 "must be present with its own ###SEGMENT_N### marker, cover close to its full "
                 "duration, and advance the story rather than repeating an earlier segment."
             )
-            raw_retry = _call(retry_system, effective_content, max(0.2, temperature - 0.2), seed + 1)
+            raw_retry = _call(retry_system, effective_content, max(0.2, temperature - 0.2), seed + 1,
+                              required=False)  # the first pass is kept if this one comes back empty
             parsed_retry = _parse_segments(raw_retry, segments)
             merged = _merge_best_segments(parsed, parsed_retry)
             if per_segment:  # the version that keeps the real lines wins, whatever its length

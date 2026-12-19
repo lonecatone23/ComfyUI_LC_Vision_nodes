@@ -238,6 +238,9 @@
       "plan": {
         "name": "plan",
         "tooltip": "任意：LC H3 Line Cuts の plan(または LC Sound Pipe Out の plan)。セグメントはそのカットに従います：part ごとに 1 セグメント、それぞれ独自の長さで、そのクリップ自身の時計で時間指定されます。"
+      },
+      "transcript": {
+        "tooltip": "LC Load Audio の transcript（または LC Dialogue / LC Transcribe）からの時間付きセリフ。各セリフが実際の時間どおり、一字一句そのままセグメントに入ります。声の参照（REF2VA）と組み合わせると、H3 がその声でセリフを話します。LC H3 Audio Sync がオンのときは外してください。引用符付きのセリフと Sync を併用すると無音になります。つないでいる間、end_pad_seconds は無視されます。"
       }
     },
     "outputs": {

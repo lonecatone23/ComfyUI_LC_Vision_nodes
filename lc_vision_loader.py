@@ -710,6 +710,12 @@ def build_llama(params: LCVisionBuildParams) -> tuple[Any, Any]:
             handler_kw["enable_thinking"] = False
         except ImportError:
             raise RuntimeError("[LC Vision] This llama_cpp has no Gemma 4 support. Update the pack (install.py) and restart ComfyUI.")
+    elif arch.startswith("qwen35"):  # Qwen3.5: its own chat format, reasoning off (with Qwen3-VL's it can reason past any cap)
+        try:
+            from llama_cpp.llama_chat_format import Qwen35ChatHandler as handler_cls
+            handler_kw["enable_thinking"] = False
+        except ImportError:
+            pass  # an older llama_cpp: the Qwen3-VL format, as before
     # Gemma 4 sees an image as at most 280 tokens (its own budgets: 70 / 140 / 280); asking for more fails to load
     cap = 280 if arch.startswith("gemma4") else None
     min_tok = min(params.image_min_tokens, cap) if cap else params.image_min_tokens
@@ -754,7 +760,39 @@ def build_llama(params: LCVisionBuildParams) -> tuple[Any, Any]:
         verbose=params.verbose,
         **extra,
     )
+    if params.device_kind != "cpu" and params.n_gpu_layers != 0 and gpu_offload() is False:
+        _say_cpu()
     return llm, chat_handler
+
+
+def gpu_offload():
+    """True / False: can this llama_cpp use a graphics card here. None when it can't be asked (an older build)."""
+    try:
+        import llama_cpp
+
+        return bool(llama_cpp.llama_supports_gpu_offload())
+    except Exception:
+        return None
+
+
+_said_cpu = False
+
+
+def _say_cpu():
+    """llama.cpp drops to the CPU without a word when its GPU part can't load."""
+    global _said_cpu
+    print("[LC Vision] ⚠️ Running on the CPU, much slower: this llama_cpp can't use your graphics card. Run this pack's "
+          "install.py with ComfyUI's python, then restart ComfyUI.")
+    if _said_cpu:
+        return
+    _said_cpu = True
+    try:
+        from server import PromptServer
+
+        PromptServer.instance.send_sync("lc.notice", {"detail": "LC Vision is running on the CPU, much slower: llama_cpp can't use "
+                                                                "your graphics card. Run the pack's install.py, then restart ComfyUI."})
+    except Exception:
+        pass  # no browser connected: the console line still says it
 
 
 @dataclass
@@ -992,7 +1030,8 @@ class LCVisionLoader:
         if keep_loaded:
             llm, chat_handler = build_llama(build_params)
             print(
-                f"[LC Vision] Loaded '{model_name}' (arch={arch}, device={device_kind}, "
+                f"[LC Vision] Loaded '{model_name}' (arch={arch}, "
+                f"device={'cpu, ' + device_kind + ' not available' if device_kind != 'cpu' and effective_gpu_layers and gpu_offload() is False else device_kind}, "
                 f"gpu_layers={effective_gpu_layers}, n_ctx={n_ctx}, n_batch/n_ubatch={n_batch})"
             )
         else:

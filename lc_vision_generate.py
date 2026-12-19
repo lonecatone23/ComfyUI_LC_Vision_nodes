@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from .lc_vision_loader import LCVisionModel, build_llama
+from .lc_vision_loader import LCVisionModel, build_llama, strip_thinking
 
 
 def reset_model_state(llm: Any) -> None:
@@ -190,6 +190,42 @@ def generate_with_recovery(model: LCVisionModel, **chat_kwargs: Any) -> dict:
             except Exception as close_exc:
                 print(f"[LC Vision] old instance close() failed (non-fatal): {close_exc}")
         return model.llm.create_chat_completion(**chat_kwargs)
+
+
+THINK_ROOM = 1024  # extra tokens for the second try: a model that reasons first can spend the whole cap on it
+
+
+def answer(model: LCVisionModel, what: str, required: bool = True, usable=None, **chat_kwargs: Any) -> tuple[str, dict]:
+    """(the answer without any reasoning, the response). Nothing left (a reasoning model used up max_tokens before it
+    answered) = one more try with room to finish. Still nothing = a clear error when required, so a blank prompt is never
+    handed on. usable: what counts as an answer, when any text isn't enough."""
+    usable = usable or (lambda t: bool(t))
+
+    def ask(kw):
+        r = generate_with_recovery(model, **kw)
+        if not r or not r.get("choices"):
+            return "", r or {}
+        return strip_thinking(r["choices"][0].get("message", {}).get("content") or "").strip(), r
+
+    text, response = ask(chat_kwargs)
+    if usable(text):
+        return text, response
+    print(f"[LC Vision] {what}: no usable answer from {getattr(model, 'model_name', 'the model')}, asking once more.")
+    kw = dict(chat_kwargs)
+    ctx = int(getattr(model, "n_ctx", 0) or 0)
+    cap = int(kw.get("max_tokens") or 512)
+    used = int((response.get("usage") or {}).get("prompt_tokens") or 0)
+    room = ctx - used - 8 if ctx and used else cap + THINK_ROOM  # the prompt and the answer share n_ctx
+    kw["max_tokens"] = max(cap, min(cap + THINK_ROOM, room))
+    if kw.get("seed") is not None:
+        kw["seed"] = int(kw["seed"]) + 1
+    second, response_2 = ask(kw)
+    if usable(second) or (second and not text):
+        text, response = second, response_2
+    if not text and required:
+        raise RuntimeError(f"[LC Vision] {what} got no answer from {getattr(model, 'model_name', 'the model')} in two tries. "
+                           "Raise max_tokens, or pick another model on LC Vision Loader (Qwen3-VL answers without reasoning first).")
+    return text, response
 
 
 # ---- token budget: a capped answer should end on a whole sentence, not mid-word ----
