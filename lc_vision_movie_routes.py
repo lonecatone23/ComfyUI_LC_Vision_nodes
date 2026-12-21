@@ -307,7 +307,10 @@ def undo_last(project: str) -> dict:
         set_join(project, i, e.get("before", "cut"), record=False)
         note = f"Segment {i} {'keeps rolling' if e.get('before') == 'roll' else 'opens on a cut'} again."
     elif kind == "cut":
-        r = undo_cut(project, os.path.join(work_dir(folder), os.path.basename(str(e.get("dir", "")))))
+        cut = os.path.basename(str(e.get("dir", "")))
+        if not cut.startswith("cut_"):  # only a cut_ folder inside takes/
+            raise ValueError("The cut's snapshot is gone, so it can't be undone.")
+        r = undo_cut(project, os.path.join(work_dir(folder), cut))
         h = _hist(folder)  # undo_cut doesn't touch the history
         note = f"Shot {e.get('shot', '')} is back as segment {r['restored'][0]}."
     else:
@@ -343,7 +346,9 @@ def _keep_take_here(folder: str, i: int) -> str:
 
 def _restore_take(folder: str, i: int, take: str) -> bool:
     work = work_dir(folder)
-    if not take or not os.path.exists(os.path.join(work, take + ".mp4")):
+    if not re.fullmatch(r"seg_\d{3,}_take\d+", str(take or "")):  # only a take of this project's takes/ folder
+        return False
+    if not os.path.exists(os.path.join(work, take + ".mp4")):
         return False
     for suf in _TAKE_SUFFIXES:
         src = os.path.join(work, take + suf)
@@ -766,8 +771,11 @@ def insert_shot(project: str, index: int, shot: dict) -> dict:
 
 def undo_insert(project: str, index: int, snap_dir: str) -> dict:
     folder = _folder(project)
-    snap = os.path.join(work_dir(folder), os.path.basename(str(snap_dir)))
-    if not os.path.basename(str(snap_dir)) or not os.path.exists(os.path.join(snap, "plan.json")):
+    snap_dir = os.path.basename(str(snap_dir or ""))
+    if not re.fullmatch(r"insert_\d{8}_\d{6}(?:_\d+)?", snap_dir):  # only the snapshots insert_shot makes in takes/
+        raise ValueError("The inserted shot's snapshot is gone, so it can't be undone.")
+    snap = os.path.join(work_dir(folder), snap_dir)
+    if not os.path.exists(os.path.join(snap, "plan.json")):
         raise ValueError("The inserted shot's snapshot is gone, so it can't be undone.")
     work = work_dir(folder)
     for n in os.listdir(work):  # the inserted segment, if it was made, stays as a take (its takes too: the later
@@ -851,7 +859,11 @@ def _input_file(rel: str) -> str | None:
     leaves the input folder (absolute, drive letter, ..) or isn't a picture / video / sound is never read."""
     inp = os.path.realpath(_input_dir())
     src = os.path.realpath(os.path.join(inp, str(rel or "")))
-    if os.path.commonpath([src, inp]) != inp or not src.lower().endswith(_ASSET_EXT) or not os.path.isfile(src):
+    try:
+        inside = os.path.commonpath([src, inp]) == inp
+    except ValueError:  # another drive
+        inside = False
+    if not inside or not src.lower().endswith(_ASSET_EXT) or not os.path.isfile(src):
         return None
     return src
 
@@ -884,7 +896,7 @@ def sync_assets(folder: str, data: dict) -> int:
     # the cards already there that this Assembler doesn't hold stay (saved by LC H3 Save Assembler Card, or taken
     # out of the Assembler): assets are a store, a Run only adds and updates
     mine = {c["file"] for c in cards}
-    merged = cards + [c for c in old if c.get("file") not in mine and os.path.isfile(os.path.join(adir, str(c.get("file", ""))))]
+    merged = cards + [c for c in old if c.get("file") not in mine and os.path.isfile(os.path.join(adir, os.path.basename(str(c.get("file", "")))))]
     tmp = os.path.join(adir, "assets.json.tmp")
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump({"project": os.path.basename(folder), "items": merged}, f, indent=1, ensure_ascii=False)
@@ -900,6 +912,8 @@ def list_assets(project: str) -> dict:
     sub = f"LC_H3/{os.path.basename(folder)}/assets"
     out = []
     for it in d.get("items", []):
+        if os.path.basename(str(it.get("file", ""))) != it.get("file"):  # assets sit right in assets/
+            continue
         path = os.path.join(folder, "assets", it.get("file", ""))
         if os.path.isfile(path):
             out.append({**it, "url": f"/view?filename={quote(it['file'])}&subfolder={quote(sub)}&type=output&t={int(os.path.getmtime(path))}"})

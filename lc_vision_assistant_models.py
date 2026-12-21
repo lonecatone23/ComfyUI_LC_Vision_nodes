@@ -59,7 +59,11 @@ EXTRA_DIRS = [
 def resolve(name, hint=None):
     """(folder, full path) of a model file name as a widget holds it, or (hint, None) when it is not on this computer.
     A file moved to another subfolder of the same kind is found by its name (moved = the path differs from the saved one)."""
-    folders = ([hint] if hint else []) + [f for f in folder_paths.folder_names_and_paths if f != hint]
+    if not str(name or "").lower().endswith(EXTS):  # model weights only
+        return hint, None
+    skip = ("custom_nodes", "configs", "datasets")
+    hint = hint if hint not in skip else None
+    folders = ([hint] if hint else []) + [f for f in folder_paths.folder_names_and_paths if f != hint and f not in skip]
     for f in folders:
         try:
             p = folder_paths.get_full_path(f, name)
@@ -182,8 +186,10 @@ def _get_json(url):
 
 def civitai_by_hash(digest):
     """The exact CivitAI model version for this file, or None (custom, private or not on CivitAI)."""
+    if not re.fullmatch(r"[0-9A-Fa-f]{8,64}", str(digest or "")):
+        return None
     try:
-        v = _get_json("https://civitai.com/api/v1/model-versions/by-hash/" + urllib.parse.quote(digest))
+        v = _get_json("https://civitai.com/api/v1/model-versions/by-hash/" + urllib.parse.quote(str(digest), safe=""))
     except urllib.error.HTTPError as e:
         if e.code == 404:
             return None
