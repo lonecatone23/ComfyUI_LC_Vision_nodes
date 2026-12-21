@@ -1,0 +1,28 @@
+{
+  "settings": {
+    "LCVision_Assistant_Enabled": {
+      "name": "Vision Assistant",
+      "tooltip": "Mostra o Vision Assistant na barra lateral esquerda: snapshots, sua biblioteca, a verificação e o chat. Desligado remove a aba e para as verificações."
+    },
+    "LCVision_Assistant_HiddenTips": {
+      "name": "Dicas ocultas do relatório do sistema",
+      "tooltip": "Dicas que você escondeu com \"Hide these tips\" na verificação do Vision Assistant. Problemas nunca são escondidos."
+    },
+    "LCVision_Assistant_HiddenSwaps": {
+      "name": "Trocas e conversões de notas ocultas",
+      "tooltip": "Trocas de node e conversões de notas que você escondeu com \"Hide unticked\" na verificação do Vision Assistant."
+    },
+    "LCVision_Chat_Model": {
+      "name": "Modelo de chat do Vision Assistant",
+      "tooltip": "Auto escolhe o maior modelo que cabe na sua placa e só carrega enquanto você conversa (descarrega um minuto depois da última resposta, ou quando você coloca algo na fila):\nPlacas de 20 GB+: 8B Q8 com contexto de 16k, uns 10 GB. Também consegue montar guided tours.\n16 GB: 8B Q5 com 8k, uns 7 GB.\n12 GB: 4B Q8 com 8k, uns 5 GB.\n8 GB: 4B Q4 com 8k, uns 3,5 GB.\nMenores: chat na CPU, menos de 1 GB de VRAM, 10 a 30 segundos por resposta.\nA verificação, os snapshots e as tours salvas nunca usam VRAM.\nOff = nunca carregar um modelo de chat."
+    },
+    "LCVision_Loader_DefaultCtx": {
+      "name": "n_ctx padrão para novos LC Vision Loaders",
+      "tooltip": "Quanto um modelo de visão consegue ler e escrever de uma vez. É reservado de início, usado ou não, então menor economiza memória:\n4096 = uns 0,6 GB: uma imagem e um prompt curto (Danbooru Caption).\n8192 = uns 1,1 GB: Caption, Prompt Enhancer, algumas imagens de referência. A melhor escolha para a maioria.\n16384 = uns 2,3 GB / 32768 = uns 4,5 GB: Moviemaker com várias referências ou frames de vídeo.\nSó loaders novos usam isso. Workflows salvos mantêm o próprio valor."
+    },
+    "LCVision_Models": {
+      "name": "Modelos de visão",
+      "tooltip": "Os modelos de visão que o LC Vision pode usar, e um botão de download para os que foram feitos para ele."
+    }
+  }
+}

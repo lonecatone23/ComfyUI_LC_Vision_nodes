@@ -1,0 +1,517 @@
+{
+  "LCVisionLoader": {
+    "description": "Carrega um modelo Qwen-VL GGUF + projetor de visão mmproj uma vez. O cache de nós do próprio ComfyUI mantém ele carregado entre filas enquanto estas entradas não mudarem.",
+    "inputs": {
+      "model_name": {
+        "tooltip": "Modelos GGUF com visão encontrados em models/LLM/GGUF (ou em qualquer caminho registrado na chave de pasta 'LLM') -- só aparecem arquivos com um mmproj irmão na mesma pasta. Entradas com prefixo 'Download:' ainda não estão no disco -- escolher uma baixa ela (e o mmproj dela) no primeiro uso, igual ao comportamento de download automático do QwenVL-Mod original."
+      },
+      "device": {
+        "tooltip": "auto prefere CUDA quando disponível. Qualquer opção funciona com a mesma instalação: inferência em CPU não precisa de uma build só para CPU."
+      },
+      "n_gpu_layers": {
+        "tooltip": "-1 manda todas as camadas para a GPU. 0 força só CPU. Qualquer outro valor manda esse tanto de camadas, deixando o resto na RAM da CPU."
+      },
+      "n_ctx": {
+        "tooltip": "Quanto o modelo consegue ler e escrever de uma vez (a janela de contexto, em tokens). É reservada na VRAM de antemão, usada ou não: 4096 = uns 0.6 GB, 8192 = 1.1 GB, 16384 = 2.3 GB, 32768 = 4.5 GB.\n4096: uma imagem e um prompt curto (LC Vision Danbooru Caption).\n8192: Caption, Prompt Enhancer, algumas imagens de referência. O padrão.\n16384 / 32768: Moviemaker com várias referências ou frames de vídeo e respostas longas."
+      },
+      "n_batch": {
+        "tooltip": "Capacidade de tokens por chamada de decode. Também define n_ubatch com o mesmo valor -- o llama-cpp-python usa n_ubatch 512 por padrão, independente de n_batch (n_ubatch = min(n_batch, n_ubatch) internamente), então aumentar só o n_batch silenciosamente não faz nada a menos que o n_ubatch acompanhe. Aumente se uma entrada grande ou com várias referências estourar. 1024 economiza uns 0.6 GB de VRAM em placas de 8 GB e serve para uma legenda de uma ou duas imagens."
+      },
+      "image_min_tokens": {
+        "tooltip": "-1 = padrão do modelo. Modelos Qwen-VL querem pelo menos 1024 para um grounding confiável."
+      },
+      "image_max_tokens": {
+        "tooltip": "Máximo de tokens que uma imagem pode usar. -1 = auto: metade do n_ctx (4096 em 8192). Abaixe para caber mais imagens ou uma resposta mais longa no mesmo n_ctx."
+      },
+      "batch_max_tokens": {
+        "tooltip": "O limite de tokens por batch do próprio vision chat handler para embedding de imagem, separado de n_batch/n_ubatch. Aumente junto com n_batch para várias referências grandes."
+      },
+      "verbose": {
+        "tooltip": "Mostra no console os diagnósticos internos de carga/inferência do próprio llama.cpp. Desligado por padrão para manter os logs legíveis."
+      },
+      "keep_model_loaded": {
+        "tooltip": "On: o modelo fica na VRAM entre execuções (reexecuções rápidas). Off: cada node LC Vision descarrega ele depois de responder, para o modelo de imagem ficar com a placa inteira, e o próximo node ou execução carrega de novo (alguns segundos). Desligue em placas menores, ex.: com SDXL / Pony / Illustrious."
+      }
+    }
+  },
+  "LCVisionCaption": {
+    "description": "Gera texto a partir de um modelo LC Vision carregado, uma instrução, e até três imagens de referência independentes mais um vídeo de referência, cada um com seu próprio rótulo no prompt em vez de juntados num batch só.",
+    "inputs": {
+      "vision_model": {
+        "tooltip": "Handle do LC Vision Loader. Fica residente entre filas enquanto as entradas do próprio Loader não mudarem."
+      },
+      "prompt": {
+        "tooltip": "A instrução do usuário. Os rótulos das referências são adicionados sozinhos para o que estiver conectado."
+      },
+      "system_prompt": {
+        "tooltip": "Instrução que enquadra a resposta inteira: papel, tom e formato de saída. Vem antes do prompt de cada chamada e das imagens de referência."
+      },
+      "reference_image_1": {
+        "tooltip": "Chamada de <Reference 1> no prompt."
+      },
+      "reference_image_2": {
+        "tooltip": "Chamada de <Reference 2> no prompt."
+      },
+      "reference_image_3": {
+        "tooltip": "Chamada de <Reference 3> no prompt."
+      },
+      "reference_video": {
+        "tooltip": "Um batch de sequência de frames, rotulado <Target Video>. Reduzido para video_max_frames."
+      },
+      "video_max_frames": {
+        "tooltip": "Os quadros do vídeo de referência são amostrados por igual até esta contagem antes de enviar: mandar todo quadro de um clipe longo estouraria o orçamento de tokens."
+      },
+      "style_tag": {
+        "tooltip": "Empurra a resposta para uma descrição de estilo visual específica, não importa o visual real da referência. Útil quando você legenda uma referência realista mas quer um enquadramento anime/cinematográfico/etc. na saída. 'None' deixa o estilo livre."
+      },
+      "max_image_side": {
+        "tooltip": "Reduz o lado maior de qualquer referência para isto antes de enviar. 0 = sem redimensionar. Referências grandes demais eram a causa direta dos travamentos 'exceeding capacity' do nó original; mantenha isto e o n_batch (no Loader) proporcionais entre si."
+      },
+      "jpeg_quality": {
+        "tooltip": "Qualidade de codificação JPEG das referências enviadas ao modelo. Maior = mais fidelidade mas um payload maior. Abaixe isto antes de aumentar max_image_side se estiver batendo em limites de capacidade."
+      },
+      "max_tokens": {
+        "tooltip": "Limite de tamanho. O modelo é instruído a caber a resposta abaixo dele (cerca de 0.55 palavra por token), e se ainda passar, o texto é cortado até a última frase completa."
+      },
+      "temperature": {
+        "tooltip": "Aleatoriedade da amostragem. 0 = determinístico e literal, mais alto = texto mais variado, perdendo um pouco de foco."
+      },
+      "top_p": {
+        "tooltip": "Nucleus sampling: só amostra do menor conjunto de tokens que cobre esta probabilidade acumulada. Menor = mais focado, maior = mais variado."
+      },
+      "repetition_penalty": {
+        "tooltip": "Penaliza tokens que o modelo já usou, para desencorajar saída repetitiva ou em loop. 1.0 = sem penalidade."
+      },
+      "seed": {
+        "tooltip": "Seed de amostragem. Mesma seed + mesmas entradas deve reproduzir a mesma saída, salvo não determinismo de hardware/threads."
+      }
+    }
+  },
+  "LCVisionReviewer": {
+    "description": "Portão de qualidade: faz perguntas de sim/não ao modelo de visão (mãos, rostos, texto, artefatos, fidelidade ao prompt, as suas) e marca ou bloqueia um render ruim. Uma pré-seleção, não um juiz: confie mais no seu olho.",
+    "inputs": {
+      "vision_model": {
+        "tooltip": "Handle do LC Vision Loader."
+      },
+      "image": {
+        "tooltip": "A imagem final. Um batch com mais de 4 frames é lido como vídeo: alguns frames ao longo do clipe são checados juntos."
+      },
+      "hands": {
+        "tooltip": "Dedos: extras, faltando ou grudados."
+      },
+      "faces": {
+        "tooltip": "Traços derretidos ou duplicados, olhos diferentes."
+      },
+      "text": {
+        "tooltip": "Placas, rótulos e logos escritos certo."
+      },
+      "presence": {
+        "tooltip": "Checagens anti-manequim: o corpo está apoiado e equilibrado (sem pés ou objetos flutuando), e há uma cópia só da pessoa (sem clone nem imagem embutida)."
+      },
+      "artifacts": {
+        "tooltip": "Objetos deformados, membros extras, emendas, borrões."
+      },
+      "on_fail": {
+        "tooltip": "flag: sempre passa a imagem adiante, só marca passed como false e diz o motivo no relatório. block: para todo nó conectado depois deste quando uma checagem falha (o save, o upscaler, etc.)."
+      },
+      "prompt": {
+        "tooltip": "Conecte o prompt positivo aqui para também checar se a imagem bate com ele. Só informação, nunca uma falha: uma imagem fora mostra · prompt ⚠️ na nota."
+      },
+      "custom_checks": {
+        "tooltip": "Suas próprias checagens, uma por linha, escritas para sim = bom. p. ex. Is she wearing a parka?"
+      },
+      "max_failures": {
+        "tooltip": "Quantas verificações podem falhar antes de contar como falha."
+      },
+      "video_frames": {
+        "tooltip": "Para um vídeo: quantos frames ao longo do clipe olhar."
+      }
+    }
+  },
+  "LCVisionPromptEnhancer": {
+    "description": "Reescreve um prompt por um modelo LC Vision usando uma instrução de preset. Imagens opcionais deixam ele ver o que você está editando (os presets de edição do Flux 3 precisam delas).",
+    "inputs": {
+      "vision_model": {
+        "tooltip": "Handle do LC Vision Loader. Funciona bem só com texto: nada específico de imagem é necessário."
+      },
+      "prompt_text": {
+        "tooltip": "O prompt rascunho a reescrever."
+      },
+      "preset": {
+        "tooltip": "Qual system_prompt do lc_vision_presets.json usar para reescrever. 'Custom' lê o system prompt do socket custom_system_prompt (um vazio volta para 'Enhance'). Adicione mais presets editando esse arquivo."
+      },
+      "custom_system_prompt": {
+        "tooltip": "Usado só quando o preset é 'Custom': lido direto em vez de uma entrada do lc_vision_presets.json."
+      },
+      "style_tag": {
+        "tooltip": "Prende o prompt reescrito a um estilo visual, além do que o preset já faz. 'None' deixa o estilo livre."
+      },
+      "max_tokens": {
+        "tooltip": "Limite de tamanho. O modelo é instruído a caber a resposta abaixo dele (cerca de 0.55 palavra por token), e se ainda passar, o texto é cortado até a última frase completa."
+      },
+      "temperature": {
+        "tooltip": "Aleatoriedade da amostragem. 0 = determinístico e literal, mais alto = texto mais variado, perdendo um pouco de foco."
+      },
+      "top_p": {
+        "tooltip": "Nucleus sampling: só amostra do menor conjunto de tokens que cobre esta probabilidade acumulada. Menor = mais focado, maior = mais variado."
+      },
+      "repetition_penalty": {
+        "tooltip": "Penaliza tokens que o modelo já usou, para desencorajar saída repetitiva ou em loop. 1.0 = sem penalidade."
+      },
+      "seed": {
+        "tooltip": "Seed de amostragem. Mesma seed + mesmas entradas deve reproduzir a mesma saída, salvo não determinismo de hardware/threads."
+      },
+      "image_1": {
+        "tooltip": "Imagem opcional que o modelo vê enquanto reescreve (ref_image_0). Os presets de edição do Flux 3 precisam dela: a imagem que você edita."
+      },
+      "image_2": {
+        "tooltip": "Segunda imagem opcional (ref_image_1)."
+      }
+    }
+  },
+  "LCVisionMoviemaker": {
+    "description": "Planeja um vídeo como N segmentos gerados independentemente numa só chamada de LLM, para cada segmento ser um prompt do MiniMax H3 completo por si só enquanto o arco inteiro continua contínuo.",
+    "inputs": {
+      "vision_model": {
+        "tooltip": "Handle do LC Vision Loader."
+      },
+      "story": {
+        "tooltip": "A cena ou história geral a planejar em todos os segmentos."
+      },
+      "preset": {
+        "tooltip": "Para qual modo/formato do MiniMax H3 escrever cada segmento. 'Custom' lê o system prompt do socket custom_system_prompt (volta para este preset padrão se ele ficar vazio). Adicione mais presets em lc_vision_moviemaker_presets.json."
+      },
+      "length_seconds": {
+        "tooltip": "Duração total planejada somando todos os segmentos."
+      },
+      "segments": {
+        "tooltip": "Número de chamadas de geração separadas para planejar (máx. 20). Os sockets de saída crescem para combinar: adicione outro fio e isto sobe automaticamente, ou defina direto."
+      },
+      "custom_system_prompt": {
+        "tooltip": "Usado só quando preset é 'Custom': lido diretamente em vez de uma entrada do lc_vision_moviemaker_presets.json. As regras estruturais de tempo/continuidade/referência continuam valendo por cima disto."
+      },
+      "style_tag": {
+        "tooltip": "Prende cada segmento a um estilo visual. 'None' deixa o estilo livre."
+      },
+      "reference_image_1": {
+        "tooltip": "Para presets R2VA/FL2VA. Rotulado <Reference 1> para o modelo, reescrito como <Picture 1> no texto do segmento."
+      },
+      "reference_image_2": {
+        "tooltip": "Chamada de <Reference 2> / <Picture 2>."
+      },
+      "reference_image_3": {
+        "tooltip": "Chamada de <Reference 3> / <Picture 3>."
+      },
+      "reference_image_4": {
+        "tooltip": "Chamada de <Reference 4> / <Picture 4>."
+      },
+      "reference_video": {
+        "tooltip": "Um batch de sequência de quadros, rotulado <Target Video>. Informa movimento/estilo/continuidade em vez de ser tratado como uma pessoa para descrever individualmente. Reduzido para video_max_frames."
+      },
+      "video_max_frames": {
+        "tooltip": "Os quadros do vídeo de referência são amostrados por igual até esta contagem antes de enviar: mandar todo quadro de um clipe longo estouraria o orçamento de tokens."
+      },
+      "max_image_side": {
+        "tooltip": "Reduz o lado maior de qualquer referência para isto antes de mandar. 0 = sem redimensionar."
+      },
+      "jpeg_quality": {
+        "tooltip": "Qualidade da codificação JPEG das referências enviadas ao modelo."
+      },
+      "end_pad_seconds": {
+        "tooltip": "LLMs são consistentemente ruins em julgar tempo decorrido e tendem a ficar abaixo de uma duração pedida. Este tanto é tirado silenciosamente do length_seconds antes de ser mostrado ao modelo (proporcionalmente, em todos os segmentos), então a falta dele fica perto do seu alvo real em vez de bem abaixo. Aumente se os segmentos ainda pararem visivelmente cedo; 0 desativa."
+      },
+      "max_tokens": {
+        "tooltip": "Limite de tokens gerados para a resposta INTEIRA (todos os segmentos juntos): aumente junto com o número de segmentos."
+      },
+      "temperature": {
+        "tooltip": "Aleatoriedade da amostragem. 0 = determinístico e literal, mais alto = texto mais variado, perdendo um pouco de foco."
+      },
+      "top_p": {
+        "tooltip": "Limite do nucleus sampling. Mais baixo = mais focado, mais alto = mais variado."
+      },
+      "repetition_penalty": {
+        "tooltip": "Penaliza tokens que o modelo já usou. 1.0 = sem penalidade."
+      },
+      "seed": {
+        "tooltip": "Seed de amostragem."
+      },
+      "transcript": {
+        "tooltip": "Falas cronometradas da transcrição do LC Load Audio (ou do LC Dialogue / LC Transcribe). Cada fala cai no seu segmento palavra por palavra, no tempo real. Junte com uma referência de voz (REF2VA) para o H3 falar as falas nessa voz. Desligue quando o LC H3 Audio Sync estiver ligado: falas entre aspas mais Sync = silêncio. end_pad_seconds é ignorado enquanto isto estiver ligado."
+      },
+      "plan": {
+        "tooltip": "Opcional: o plano do LC H3 Line Cuts (ou o plano do LC Sound Pipe Out). Os segmentos seguem os cortes dele: um segmento por parte, cada um com sua duração, no relógio próprio daquele clipe."
+      }
+    },
+    "outputs": {
+      "20": {
+        "tooltip": "Todo segmento planejado como uma lista JSON de strings, em ordem (segmentos vazios ficam de fora)."
+      }
+    }
+  },
+  "LCVisionDirector": {
+    "description": "Planeja um vídeo longo do MiniMax H3 como uma corrente de segmentos curtos CUT / CONTINUE com um bloco de estilo compartilhado. Salva o plano na pasta do projeto e reaproveita.",
+    "inputs": {
+      "vision_model": {
+        "tooltip": "Handle do LC Vision Loader. Nem é carregado quando um plano salvo é reusado."
+      },
+      "project": {
+        "tooltip": "Nome do projeto. O plano e cada segmento são salvos em output/LC_H3/<project>/."
+      },
+      "story": {
+        "tooltip": "A história inteira, do começo ao fim. Diga quem está nela, onde e o que acontece."
+      },
+      "preset": {
+        "tooltip": "As regras de escrita do planejador. NSFW permite cenas adultas. Custom usa custom_system_prompt."
+      },
+      "segments": {
+        "tooltip": "Quantos segmentos. Com segmentos de 5 s o primeiro tem 5 s e cada CONTINUE adiciona uns 3.5 s (a sobreposição é compartilhada): 12 segmentos dão uns 44 s, uns 16 fazem um minuto."
+      },
+      "segment_seconds": {
+        "tooltip": "Duração de cada segmento gerado. Ajustada à grade de frames do H3 (5.0 = 124 frames). Mais curto = menos VRAM."
+      },
+      "overlap_seconds": {
+        "tooltip": "Quanto do segmento anterior um segmento CONTINUE usa como início. 1.6 s (39 frames) é um bom padrão."
+      },
+      "replan": {
+        "tooltip": "Ligado: escreve um plano novo neste Run, depois se desliga sozinho para o resto dos segmentos usar esse plano. Desligado: reaproveita o plano salvo deste projeto enquanto a história e o tempo não mudarem."
+      },
+      "custom_system_prompt": {
+        "tooltip": "Só usado quando preset é 'Custom'."
+      },
+      "style_tag": {
+        "tooltip": "Prende todo segmento a um único estilo visual."
+      },
+      "max_tokens": {
+        "tooltip": "Limite de tokens do plano inteiro. Aumente para muitos segmentos."
+      },
+      "extend_segments": {
+        "tooltip": "Um take com uma fala longa ganha seu próprio segmento mais longo (até 10 s) em vez de um aviso para encurtar a fala. Desligado: todo segmento tem segment_seconds de duração."
+      }
+    }
+  },
+  "LCVisionShotList": {
+    "description": "Preencha uma lista de takes (lugar, elenco, uma linha por take) e receba a história que o LC Vision Showrunner lê melhor: o elenco pelo nome, 'Cut to' para cada take novo, o enquadramento, o movimento de câmera e uma linha curta por take. Sem IA.",
+    "inputs": {
+      "shot_list": {
+        "tooltip": "As linhas do formulário em JSON. Preencha no nó."
+      }
+    },
+    "outputs": {
+      "0": {
+        "tooltip": "A story para a entrada story do LC Vision Showrunner."
+      },
+      "1": {
+        "tooltip": "Uma contagem de segmentos sugerida: um por take (uma fala longa ganha um segmento mais longo do extend_segments). Conecte nos segments do Showrunner."
+      },
+      "2": {
+        "tooltip": "O que corrigir na shot list. Vazio quando está tudo certo."
+      }
+    }
+  },
+  "LCVisionStoryboardBuilder": {
+    "description": "Imagens para um filme do Showrunner: acha o que falta no projeto (rostos, lugares, âncoras) e faz um prompt, latent e seed por imagem para o sampler. Alimente o LC Vision Storyboard Save.",
+    "inputs": {
+      "project_name": {
+        "tooltip": "O projeto: ligue a saída project_name do LC Vision Showrunner."
+      },
+      "vae": {
+        "tooltip": "O VAE do modelo de imagem: define o tamanho dos latents vazios."
+      },
+      "base_model": {
+        "tooltip": "O modelo de imagem, para como os prompts são lidos e os tamanhos que ele prefere."
+      },
+      "make": {
+        "tooltip": "missing only: só as imagens que o projeto ainda não tem. everything: todas de novo (as suas próprias imagens nunca são substituídas)."
+      },
+      "faces": {
+        "tooltip": "Um retrato de cabeça e ombros de cada membro do elenco, a partir do visual."
+      },
+      "places": {
+        "tooltip": "Uma imagem de estabelecimento vazia de cada lugar da Shot List."
+      },
+      "anchors": {
+        "tooltip": "O plano aberto de abertura de cada lugar com várias pessoas, com as pessoas no lugar: segura a sala e quem fica onde."
+      },
+      "portrait_size": {
+        "tooltip": "Tamanho do quadrado dos retratos do elenco."
+      },
+      "landscape_width": {
+        "tooltip": "Largura das imagens de lugar e âncoras. 1344 x 768 combina com a forma 960 x 544 do filme."
+      },
+      "landscape_height": {
+        "tooltip": "Altura das imagens dos lugares e das âncoras."
+      },
+      "seed": {
+        "tooltip": "A seed de cada imagem vem disto mais o nome dela, então refazer uma imagem mantém as outras."
+      },
+      "only": {
+        "tooltip": "Opcional. Nomes a fazer (de novo), separados por vírgula, tipo: Earl, the bank lobby. Em branco = tudo o que o make e as chaves permitem."
+      },
+      "style": {
+        "tooltip": "Opcional. Palavras somadas a todo prompt (um visual de filme, uma época)."
+      },
+      "style_tag": {
+        "tooltip": "O visual de toda imagem, as mesmas tags dos outros nós Vision. from Showrunner = o style_tag do Showrunner, para as imagens combinarem com o filme."
+      }
+    }
+  },
+  "LCVisionStoryboardSave": {
+    "description": "Salva as imagens do Storyboard Builder em input/lc_h3_refs/<project>/ e lista elas no projeto. 📂 Load no Showrunner adiciona ao Reference Assembler.",
+    "inputs": {
+      "images": {
+        "tooltip": "As imagens do sampler, uma por job do Builder."
+      },
+      "job": {
+        "tooltip": "A saída de job do Builder (qual imagem é qual)."
+      }
+    }
+  },
+  "LCVisionStoryboardSheet": {
+    "description": "O storyboard no nó: um card para cada imagem que o filme pode usar (rostos, lugares, âncoras). ✅ Use coloca um no Reference Assembler, ↻ faz de novo, ✎ muda o prompt dele. Nada para conectar: segue o projeto do Showrunner."
+  },
+  "LCVisionRedirect": {
+    "description": "O LC Vision Showrunner faz isso sozinho agora; mantido para workflows antigos abrirem. Olha como o segmento anterior realmente terminou e reescreve a abertura do próximo segmento CONTINUE para começar dali (instantâneo quando o Showrunner já fez).",
+    "inputs": {
+      "vision_model": {
+        "tooltip": "Handle do LC Vision Loader. Só carregado quando um segmento realmente precisa ser redirecionado."
+      },
+      "plan": {
+        "tooltip": "Do LC Vision Showrunner 🎬."
+      },
+      "index": {
+        "tooltip": "Coloque igual ao LC H3 Segment. 0 = o próximo segmento ainda não salvo."
+      },
+      "enabled": {
+        "tooltip": "Desligado: o plano passa sem mudança."
+      },
+      "temperature": {
+        "tooltip": "Baixo mantém a reescrita perto do seu plano."
+      }
+    }
+  },
+  "LCVisionDanbooruCaption": {
+    "description": "Prompts para SDXL, Pony e Illustrious: uma legenda curta, uma legenda detalhada, tags Danbooru, ou tags mais uma frase, a partir de uma imagem ou de um prompt rascunho. Curto o bastante para o SDXL, com tags de qualidade opcionais e um negativo combinando.",
+    "inputs": {
+      "vision_model": {
+        "tooltip": "Handle do LC Vision Loader."
+      },
+      "mode": {
+        "tooltip": "Image analysis: escreve o prompt a partir da imagem. Prompt enhance: reescreve a ideia escrita em prompt."
+      },
+      "output": {
+        "tooltip": "short caption (80 tokens no máximo), detailed caption (150), Danbooru tags (150), prompt gen mixed: tags mais uma frase (200). Cada finetune gosta de um: Pony e Illustrious se apoiam em tags, finetunes realistas em legendas."
+      },
+      "prompt": {
+        "tooltip": "Prompt enhance: a ideia bruta a reescrever. Não usado em Image analysis."
+      },
+      "negative": {
+        "tooltip": "Seu próprio prompt negativo, usado nos dois modos. Vai primeiro na saída negativa, seguido das tags automáticas de anatomia / artefato / censura (duplicatas removidas)."
+      },
+      "style_tag": {
+        "tooltip": "Prende o prompt a um estilo visual. 'None' deixa como a imagem ou a ideia é."
+      },
+      "quality_tags": {
+        "tooltip": "Põe as tags de qualidade / score na frente e os opostos no negativo. Às vezes atrapalham mais do que ajudam: desligado por padrão."
+      },
+      "max_tokens": {
+        "tooltip": "Quão longo o prompt pode ser, para cada saída. As instruções seguem isso (cerca de max_tokens / 4 tags, legendas cerca de 0.7 palavra por token). Guia aproximado: legenda curta 80, legenda detalhada 150, tags 150, misto 200."
+      },
+      "temperature": {
+        "tooltip": "Baixo = literal e repetível. Tags pedem baixo."
+      },
+      "image": {
+        "tooltip": "A imagem a descrever (Image analysis). O primeiro frame de um batch é usado."
+      }
+    },
+    "outputs": {
+      "0": {
+        "tooltip": "O prompt para o seu text encoder SDXL / Pony / Illustrious."
+      },
+      "1": {
+        "tooltip": "Um prompt negativo correspondente (com as tags de score / qualidade quando quality_tags está ligado)."
+      }
+    }
+  },
+  "LCVisionPromptBatch": {
+    "description": "Um processador de wildcards inteligente: um prompt base, escolha o que muda (Location, Time of day, Hair color ...), receba N variações por fila. Tudo que você não escolheu fica palavra por palavra. Uma seed nova escreve um batch novo.",
+    "inputs": {
+      "vision_model": {
+        "tooltip": "Do LC Vision Loader. Roda uma vez por fila e descarrega antes da amostragem."
+      },
+      "base_prompt": {
+        "tooltip": "O prompt a variar. 💡 Começando de uma imagem: legende primeiro (LC Vision Caption, LC Vision Filter só para as partes que você quer), edite, cole aqui."
+      },
+      "vary": {
+        "tooltip": "O que muda, separado por vírgula. Escolha pelo botão da lista ou digite o seu (Location, Time of day, Hair color, Outfit ...). Todo o resto fica palavra por palavra. Vazio = um Prompt Enhancer: cada fila melhora a base."
+      },
+      "count": {
+        "tooltip": "Prompts por fila: uma imagem cada. Um seed novo escreve um batch novo."
+      },
+      "variation": {
+        "tooltip": "Orçamento de tokens que cada variante pode gastar nas partes que mudam. Baixo = uma troca rápida, alto = uma descrição nova e rica."
+      },
+      "enhance_base": {
+        "tooltip": "Para o uso com wildcards (partes para variar): melhora a base uma vez, mantida em todas as seeds até você limpar ou mudar o prompt base. Nada para variar: o nó sempre melhora, um novo a cada fila, ligado ou desligado."
+      },
+      "seed": {
+        "tooltip": "Seed novo = batch novo de variações."
+      },
+      "kept_base": {
+        "tooltip": "A base melhorada, guardada até limpar. Você pode editar."
+      },
+      "style_tag": {
+        "tooltip": "Reescreve a base uma vez neste estilo (Anime, Cinematic, B&W ...), guardada como uma base melhorada. Toda variante leva o estilo."
+      },
+      "max_tokens": {
+        "tooltip": "Limite de tokens para todo prompt do batch: a base melhorada e cada variação ficam abaixo dele. 300 serve para um batch de wildcards. Para prompts mais elaborados, use 500 - 650 tokens."
+      }
+    },
+    "outputs": {
+      "0": {
+        "tooltip": "Um prompt por imagem (uma lista: cada prompt roda como uma geração própria)."
+      },
+      "1": {
+        "tooltip": "O prompt base em uso (melhorado / estilizado quando isso está ligado)."
+      },
+      "2": {
+        "tooltip": "O batch inteiro como um texto, um prompt por linha: para ler, salvar ou uma caixa de texto (a saída prompt é uma lista e aparece em pedaços separados)."
+      },
+      "3": {
+        "tooltip": "Quantos prompts saem."
+      },
+      "4": {
+        "tooltip": "O que é tirado da base: [vary] = as partes escolhidas, {follow} = detalhes que se adaptam a elas. Conecte numa prévia para conferir a divisão."
+      }
+    }
+  },
+  "LCVisionImageWithPrompt": {
+    "description": "Prévia que guarda o prompt de cada imagem. Clique duas vezes no nó (ou 🔍) para ver o prompt ao lado da imagem; clique no prompt para copiar.",
+    "inputs": {
+      "images": {
+        "tooltip": "As imagens (depois do VAE Decode). Uma execução do Prompt Batch funciona como está."
+      },
+      "prompt": {
+        "tooltip": "O prompt com que as imagens foram feitas. Do LC Vision Prompt Batch: cada imagem recebe o seu."
+      }
+    }
+  },
+  "LCVisionFilter": {
+    "description": "Decide sobre o que o Caption e o Prompt Enhancer escrevem: descrever só algumas partes da imagem (Person, Outfit ...) ou deixar algumas de fora (Location, Background ...).",
+    "inputs": {
+      "vision_model": {
+        "tooltip": "Do LC Vision Loader."
+      },
+      "describe": {
+        "tooltip": "Só estas partes são escritas (Person, Outfit ...), separadas por vírgula. Escolha da lista 🎯 ou digite as suas. Vazio = tudo."
+      },
+      "leave_out": {
+        "tooltip": "Estas partes nunca são escritas (Location, Background ...). Escolha da lista 🚫 ou digite as suas."
+      }
+    },
+    "outputs": {
+      "0": {
+        "tooltip": "O mesmo modelo com o filtro ligado. Plugue no LC Vision Caption ou no LC Vision Prompt Enhancer."
+      }
+    }
+  }
+}
